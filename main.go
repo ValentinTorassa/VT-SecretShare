@@ -133,6 +133,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /s/{id}", s.servePage("web/view.html"))
 	mux.HandleFunc("GET /{$}", s.servePage("web/index.html"))
 	mux.HandleFunc("GET /install.sh", handleInstallScript)
+	s.crawlerRoutes(mux)
 	mux.Handle("GET /web/", http.FileServerFS(webFS))
 	return securityHeaders(mux)
 }

@@ -1,0 +1,16 @@
+# SecretShare
+
+> Pegá una contraseña, un token o una API key y obtené un link que se abre una sola vez. Se cifra en tu navegador: el servidor nunca ve el secreto.
+
+SecretShare es una herramienta de VT Security para compartir un secreto con un link de un solo uso. El secreto se cifra en el navegador con AES-256-GCM (WebCrypto), con una clave nueva para cada secreto. El servidor guarda solo el cifrado, y la clave va en la parte del link después del #, que los navegadores no mandan. Al mostrarlo se borra del servidor, y si nadie lo abre se borra cuando vence. Es gratis y de código abierto, con licencia Apache 2.0. El código está en https://github.com/ValentinTorassa/VT-SecretShare.
+
+## Cuándo usarlo
+
+Sirve para pasarle a otra persona una contraseña, un token o una API key sin pegarla en un chat. El link vence a los 10 minutos, a la hora, al día o a los 7 días, según lo que elijas, y el secreto puede pesar hasta unos 190 KB. También se usa desde la terminal con `vtss`, que hace el mismo cifrado sin abrir el navegador, para scripts y agentes. Se puede correr en un servidor propio. Es un servidor en Go con Redis que se levanta con Docker Compose.
+
+No sirve para guardar secretos. El link lo ve quien lo abra primero y nadie más, y después no existe más.
+
+## Páginas principales
+
+- [SecretShare]({{BASE_URL}}/): crear un link de un solo uso desde el navegador
+- [Código en GitHub](https://github.com/ValentinTorassa/VT-SecretShare): el README, con el cifrado, los comandos de `vtss`, la API y cómo correrlo en un servidor propio

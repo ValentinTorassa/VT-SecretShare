@@ -9,13 +9,16 @@ package main
 // <script>, import maps, event-handler attributes or style attributes, no
 // eval, nothing from a CDN. web/ is written to fit it (see headers_test.go).
 // The typeface is vendored under web/fonts for the same reason, which is what
-// font-src 'self' is for.
+// font-src 'self' is for. The create page has one inline block, its JSON-LD
+// for search engines: a <script> of that type is data that a browser never
+// runs, so the policy does not apply to it. The view page has none.
 
 import (
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"html"
 	"io/fs"
 	"log"
@@ -97,6 +100,9 @@ func securityHeaders(next http.Handler) http.Handler {
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Strict-Transport-Security", hstsPolicy)
+		if !indexable(r.URL.Path) {
+			h.Set("X-Robots-Tag", robotsTag)
+		}
 		// Static assets are cached for a year: their URLs carry ?v=<assetVersion>,
 		// so a build that changes them changes the URL. HTML pages and API
 		// responses must not be cached (zero-knowledge ensures nothing sensitive
@@ -111,12 +117,36 @@ func securityHeaders(next http.Handler) http.Handler {
 	})
 }
 
+// robotsTag keeps a response out of search engines. It goes on everything that
+// indexable does not list: a view page, the API, the installer and every
+// error. A link to a secret must not end up in an index, also when a crawler
+// ignores robots.txt, and a route added later stays out until it is listed.
+const robotsTag = "noindex, nofollow"
+
+// indexable reports whether a response goes out without X-Robots-Tag: the
+// create page, the three files written for crawlers (crawlers.go) and what the
+// pages load from /web/. The HTML under /web/ is the raw templates of the two
+// pages and the directory listings, so that stays out.
+func indexable(path string) bool {
+	switch path {
+	case "/", "/robots.txt", "/sitemap.xml", "/llms.txt":
+		return true
+	}
+	return strings.HasPrefix(path, "/web/") && !strings.HasSuffix(path, "/") && !strings.HasSuffix(path, ".html")
+}
+
 // assetVersionPlaceholder is replaced by assetVersion() in the served pages.
 const assetVersionPlaceholder = "{{ASSET_VERSION}}"
 
 // baseURLPlaceholder is replaced by the public base URL (BASE_URL) in the
-// served pages: link previews need an absolute address for og:image.
+// served pages: link previews need an absolute address for og:image, and so
+// do the canonical link and og:url.
 const baseURLPlaceholder = "{{BASE_URL}}"
+
+// baseURLJSONPlaceholder is the base URL again, for the JSON-LD block of the
+// create page. A browser does not decode HTML escapes inside a <script>, so
+// there the URL is escaped as JSON instead.
+const baseURLJSONPlaceholder = "{{BASE_URL_JSON}}"
 
 // assetVersion is a short hash of everything under web/. Browsers and the
 // Cloudflare edge keep /web/ files for a year, so the pages load them as
@@ -147,10 +177,22 @@ var assetVersion = sync.OnceValue(func() string {
 
 // renderPage fills in the asset version and the public base URL of an
 // embedded HTML page. The base URL comes from the operator's configuration
-// and is escaped anyway, since it lands inside an attribute.
+// and is escaped anyway, for the place it lands in: an attribute, or the JSON
+// of the structured data.
 func renderPage(page []byte, baseURL string) []byte {
 	page = bytes.ReplaceAll(page, []byte(assetVersionPlaceholder), []byte(assetVersion()))
+	page = bytes.ReplaceAll(page, []byte(baseURLJSONPlaceholder), []byte(jsonEscape(baseURL)))
 	return bytes.ReplaceAll(page, []byte(baseURLPlaceholder), []byte(html.EscapeString(baseURL)))
+}
+
+// jsonEscape returns s as the inside of a JSON string. encoding/json writes
+// <, > and & as \u00XX, so the value cannot close the <script> around it.
+func jsonEscape(s string) string {
+	quoted, err := json.Marshal(s)
+	if err != nil {
+		log.Fatalf("cannot escape %q as JSON: %v", s, err)
+	}
+	return string(quoted[1 : len(quoted)-1])
 }
 
 // pageCacheControl goes on the HTML pages. no-transform tells every proxy on

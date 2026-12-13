@@ -43,26 +43,34 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 		status      int
 		contentType string
 		cache       string
+		robots      string // X-Robots-Tag; see indexable
 	}{
-		{"create page", get("/"), http.StatusOK, "text/html; charset=utf-8", "no-store, no-transform"},
-		{"view page", get("/s/live"), http.StatusOK, "text/html; charset=utf-8", "no-store, no-transform"},
-		{"stylesheet", get("/web/app.css?v=" + assetVersion()), http.StatusOK, "text/css; charset=utf-8", "public, max-age=31536000, immutable"},
-		{"script", get("/web/view.js?v=" + assetVersion()), http.StatusOK, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable"},
-		{"vendored font", get("/web/fonts/Geist-Variable.woff2"), http.StatusOK, "font/woff2", "public, max-age=31536000, immutable"},
-		{"image", get("/web/icon-32.png"), http.StatusOK, "image/png", "public, max-age=31536000, immutable"},
-		{"vector icon", get("/web/icon.svg"), http.StatusOK, "image/svg+xml", "public, max-age=31536000, immutable"},
-		{"link preview card", get("/web/og.png"), http.StatusOK, "image/png", "public, max-age=31536000, immutable"},
+		{"create page", get("/"), http.StatusOK, "text/html; charset=utf-8", "no-store, no-transform", ""},
+		{"view page", get("/s/live"), http.StatusOK, "text/html; charset=utf-8", "no-store, no-transform", robotsTag},
+		// The raw templates of the two pages are also files under /web/.
+		{"create page template", get("/web/"), http.StatusOK, "text/html; charset=utf-8", "public, max-age=31536000, immutable", robotsTag},
+		{"view page template", get("/web/view.html"), http.StatusOK, "text/html; charset=utf-8", "public, max-age=31536000, immutable", robotsTag},
+		{"stylesheet", get("/web/app.css?v=" + assetVersion()), http.StatusOK, "text/css; charset=utf-8", "public, max-age=31536000, immutable", ""},
+		{"script", get("/web/view.js?v=" + assetVersion()), http.StatusOK, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable", ""},
+		{"vendored font", get("/web/fonts/Geist-Variable.woff2"), http.StatusOK, "font/woff2", "public, max-age=31536000, immutable", ""},
+		{"image", get("/web/icon-32.png"), http.StatusOK, "image/png", "public, max-age=31536000, immutable", ""},
+		{"vector icon", get("/web/icon.svg"), http.StatusOK, "image/svg+xml", "public, max-age=31536000, immutable", ""},
+		{"link preview card", get("/web/og.png"), http.StatusOK, "image/png", "public, max-age=31536000, immutable", ""},
 		// The file server drops Cache-Control on errors: a 404 is not immutable.
-		{"missing asset", get("/web/nope.js"), http.StatusNotFound, "", ""},
-		{"api create", createReq(client, ""), http.StatusCreated, "application/json", "no-store"},
-		{"api bad create", request{method: http.MethodPost, path: "/api/secret", remote: client, body: "{"}, http.StatusBadRequest, "application/json", "no-store"},
-		{"api meta", get("/api/secret/live/meta"), http.StatusOK, "application/json", "no-store"},
-		{"api reveal without header", request{method: http.MethodPost, path: "/api/secret/live/reveal", remote: client}, http.StatusForbidden, "application/json", "no-store"},
-		{"api reveal", request{method: http.MethodPost, path: "/api/secret/live/reveal", remote: client, reveal: true}, http.StatusOK, "application/json", "no-store"},
-		{"api over the limit", get("/api/secret/live/meta"), http.StatusTooManyRequests, "application/json", "no-store"},
-		{"healthz", get("/healthz"), http.StatusOK, "application/json", "no-store"},
-		{"unknown route", get("/nope"), http.StatusNotFound, "", "no-store"},
-		{"wrong method", request{method: http.MethodDelete, path: "/", remote: client}, http.StatusMethodNotAllowed, "", "no-store"},
+		{"missing asset", get("/web/nope.js"), http.StatusNotFound, "", "", ""},
+		{"api create", createReq(client, ""), http.StatusCreated, "application/json", "no-store", robotsTag},
+		{"api bad create", request{method: http.MethodPost, path: "/api/secret", remote: client, body: "{"}, http.StatusBadRequest, "application/json", "no-store", robotsTag},
+		{"api meta", get("/api/secret/live/meta"), http.StatusOK, "application/json", "no-store", robotsTag},
+		{"api reveal without header", request{method: http.MethodPost, path: "/api/secret/live/reveal", remote: client}, http.StatusForbidden, "application/json", "no-store", robotsTag},
+		{"api reveal", request{method: http.MethodPost, path: "/api/secret/live/reveal", remote: client, reveal: true}, http.StatusOK, "application/json", "no-store", robotsTag},
+		{"api over the limit", get("/api/secret/live/meta"), http.StatusTooManyRequests, "application/json", "no-store", robotsTag},
+		{"healthz", get("/healthz"), http.StatusOK, "application/json", "no-store", robotsTag},
+		{"installer", get("/install.sh"), http.StatusOK, "text/plain; charset=utf-8", "no-store", robotsTag},
+		{"robots.txt", get("/robots.txt"), http.StatusOK, "text/plain; charset=utf-8", "no-store", ""},
+		{"sitemap", get("/sitemap.xml"), http.StatusOK, "application/xml; charset=utf-8", "no-store", ""},
+		{"llms.txt", get("/llms.txt"), http.StatusOK, "text/plain; charset=utf-8", "no-store", ""},
+		{"unknown route", get("/nope"), http.StatusNotFound, "", "no-store", robotsTag},
+		{"wrong method", request{method: http.MethodDelete, path: "/", remote: client}, http.StatusMethodNotAllowed, "", "no-store", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -80,6 +88,9 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 			}
 			if got := rec.Header().Get("Cache-Control"); got != c.cache {
 				t.Errorf("Cache-Control %q want %q", got, c.cache)
+			}
+			if got := rec.Header().Get("X-Robots-Tag"); got != c.robots {
+				t.Errorf("X-Robots-Tag %q want %q", got, c.robots)
 			}
 			if c.contentType != "" && rec.Header().Get("Content-Type") != c.contentType {
 				t.Errorf("Content-Type %q want %q", rec.Header().Get("Content-Type"), c.contentType)
@@ -171,6 +182,11 @@ func TestAcceptsGzip(t *testing.T) {
 	}
 }
 
+// jsonLDBlock is the structured data of the create page, the one inline
+// <script> there is. Its type makes it data: a browser does not run it, so
+// the CSP has nothing to block. crawlers_test.go checks what is inside.
+var jsonLDBlock = regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`)
+
 // The CSP blocks inline code, so the pages must not have any: it would fail
 // silently in the browser (and only show up as a console error).
 func TestPagesHaveNoInlineCode(t *testing.T) {
@@ -179,9 +195,15 @@ func TestPagesHaveNoInlineCode(t *testing.T) {
 	for _, path := range []string{"/", "/s/abc"} {
 		page := do(t, h, request{method: http.MethodGet, path: path, remote: "127.0.0.1:1"}).Body.String()
 		for _, tag := range scriptTag.FindAllString(page, -1) {
-			if !strings.Contains(tag, " src=") {
-				t.Errorf("%s: inline script %s", path, tag)
+			if strings.Contains(tag, " src=") {
+				continue
 			}
+			// Only on the create page, and only with exactly this tag. The view
+			// page, which holds the key, has no inline block of any kind.
+			if path == "/" && tag == `<script type="application/ld+json">` {
+				continue
+			}
+			t.Errorf("%s: inline script %s", path, tag)
 		}
 		for _, re := range []string{`(?i)<style\b`, `(?i)\sstyle\s*=`, `(?i)\son[a-z]+\s*=`, `(?i)javascript:`} {
 			if m := regexp.MustCompile(re).FindString(page); m != "" {
@@ -216,15 +238,17 @@ func TestPageAssetsAreVersionedAndServed(t *testing.T) {
 	ref := regexp.MustCompile(`(?:src|href)="(/web/[^"]+)"`)
 	for _, path := range []string{"/", "/s/abc"} {
 		page := do(t, h, request{method: http.MethodGet, path: path, remote: "127.0.0.1:1"}).Body.String()
-		for _, placeholder := range []string{assetVersionPlaceholder, baseURLPlaceholder} {
+		for _, placeholder := range []string{assetVersionPlaceholder, baseURLPlaceholder, baseURLJSONPlaceholder} {
 			if strings.Contains(page, placeholder) {
 				t.Fatalf("%s: unrendered %s", path, placeholder)
 			}
 		}
 		// The pages are generated from a template and carry no CSS or script of
-		// their own, so a brace left in one is an unfilled placeholder.
-		if i := strings.IndexAny(page, "{}"); i >= 0 {
-			t.Errorf("%s: leftover placeholder near %q", path, page[max(0, i-20):min(len(page), i+30)])
+		// their own, so a brace left in one is an unfilled placeholder. The
+		// structured data is JSON and has its own braces: leave it out.
+		rest := jsonLDBlock.ReplaceAllString(page, "")
+		if i := strings.IndexAny(rest, "{}"); i >= 0 {
+			t.Errorf("%s: leftover placeholder near %q", path, rest[max(0, i-20):min(len(rest), i+30)])
 		}
 		// Link previews (WhatsApp, Slack, LinkedIn) need an absolute image URL.
 		if want := `<meta property="og:image" content="http://example.test/web/og.png">`; !strings.Contains(page, want) {
