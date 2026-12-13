@@ -47,6 +47,7 @@ type config struct {
 	redisAddr     string
 	redisPassword string
 	baseURL       string
+	contentSignal string // CONTENT_SIGNAL, for robots.txt; see parseContentSignal
 	maxCipherLen  int
 	defaultTTL    time.Duration
 	maxTTL        time.Duration
@@ -88,6 +89,11 @@ func loadConfig() config {
 		log.Fatal(err)
 	}
 	c.trustedProxies = proxies
+	signal, err := parseContentSignal(os.Getenv("CONTENT_SIGNAL"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	c.contentSignal = signal
 	return c
 }
 
@@ -133,6 +139,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /s/{id}", s.servePage("web/view.html"))
 	mux.HandleFunc("GET /{$}", s.servePage("web/index.html"))
 	mux.HandleFunc("GET /install.sh", handleInstallScript)
+	s.crawlerRoutes(mux)
 	mux.Handle("GET /web/", http.FileServerFS(webFS))
 	return securityHeaders(mux)
 }

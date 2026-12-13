@@ -121,6 +121,8 @@ browser ──POST {verifier}──▶ Go ──Lua: GET, compare, DEL──▶ 
 
 - `main.go` - HTTP API + embedded static UI (`go:embed`). Tiny.
 - `headers.go` - security headers on every response, and the asset version.
+- `crawlers.go` - `robots.txt`, `sitemap.xml` and `llms.txt`. See
+  [Search engines](#search-engines).
 - `store.go` - the only thing that talks to Redis (`SetNX`, the check-and-burn
   script, `TTL`, plus the atomic rate-limit counter script).
 - `ratelimit.go` - per-client rate limiting and client-IP resolution.
@@ -208,7 +210,8 @@ the previous binary for rollback, swap, restart the unit. Keep
 | `APP_PORT` | `8080` | host port published by Docker Compose |
 | `REDIS_ADDR` | `127.0.0.1:6379` | redis address |
 | `REDIS_PASSWORD` | _(empty)_ | redis auth |
-| `BASE_URL` | `http://localhost:$PORT` | used to build share links |
+| `BASE_URL` | `http://localhost:$PORT` | used to build share links, and the absolute URLs the create page and the crawler files give (canonical, link preview, sitemap) |
+| `CONTENT_SIGNAL` | _(empty)_ | the text after `Content-Signal: ` in `robots.txt`, for example `search=yes, ai-input=yes, ai-train=no`; empty leaves the line out. One line, or the server does not start. See [Search engines](#search-engines) |
 | `DEFAULT_TTL_SECONDS` | `86400` | default lifetime |
 | `MAX_TTL_SECONDS` | `604800` | TTL ceiling |
 | `MAX_CIPHERTEXT_BYTES` | `262144` | max blob size |
@@ -228,6 +231,7 @@ the previous binary for rollback, swap, restart the unit. Keep
 | `GET` | `/api/secret/{id}/meta` | TTL/alive without burning; the view page calls it on load to show the expiry or say the link is dead; read limit |
 | `GET` | `/healthz` | `200 {"status":"ok"}` if Redis answers `PING` within 1 s, else `503`; not rate limited |
 | `GET` | `/install.sh` | the `vtss` installer, as plain text; not rate limited |
+| `GET` | `/robots.txt`, `/sitemap.xml`, `/llms.txt` | what crawlers read; see [Search engines](#search-engines) |
 
 Over a limit the API answers `429` with `Retry-After` (seconds until the window
 resets) and `{"error":"too many requests - try again in N seconds"}`.
@@ -281,7 +285,10 @@ Every response (pages, API, static files, errors) carries:
 an inline `<script>`, `<style>`, `style=` or `on*=` attribute, or if a script
 under `web/` uses an HTML sink (`innerHTML`, `outerHTML`, `insertAdjacentHTML`,
 `document.write`, ...). Localized rich text is built from a fixed allowlist of
-elements (`b`, `span`, `br`) with no attributes.
+elements (`b`, `span`, `br`) with no attributes. The only inline blocks
+allowed are the JSON-LD of the create page: a
+`<script type="application/ld+json">` is data that a browser never runs, so
+the CSP does not apply to it. The view page has none.
 
 `POST /api/secret` only accepts `Content-Type: application/json` (415
 otherwise), so a cross-site form or a `text/plain` "simple" request cannot
@@ -299,6 +306,32 @@ Analytics script to every page: the CSP refuses it (an error in the browser
 console), and a page that holds a key and a plaintext secret should not run
 code its server did not send. The proxy then no longer compresses the pages,
 so the server sends them gzipped itself.
+
+## Search engines
+
+Only the create page is there to be found. It has a canonical link, Open Graph
+tags and two JSON-LD blocks (`WebApplication`, and `FAQPage` with the four
+questions the page answers), and its Spanish text is in the HTML, so it reads
+without JavaScript; `i18n.js` writes the same strings again on load, or the
+English ones. `tests/i18n.test.mjs` fails if the page, its `FAQPage` block and
+the Spanish dictionary drift apart.
+
+A view page answers `X-Robots-Tag: noindex, nofollow`, and says it in a
+`<meta>` too. So do the API, `/healthz`, `/install.sh`, the raw page templates
+under `/web/` and every error. Only the create page, the three files below and
+what the pages load from `/web/` go without the header, and a route added
+later gets it until it is listed in `indexable` (`headers.go`).
+
+| Path | What it says |
+| --- | --- |
+| `/robots.txt` | `Disallow: /api/`, `Allow: /` and the sitemap. With `CONTENT_SIGNAL` set, also a [Content-Signal](https://contentsignals.org/) line: what the create page may be used for (search, AI answers, AI training) is for whoever runs the instance to say, so there is no default |
+| `/sitemap.xml` | the create page, dated with the build of the binary |
+| `/llms.txt` | what the tool is and when to use it, for language models ([llmstxt.org](https://llmstxt.org/)) |
+
+All three use `BASE_URL`. `robots.txt` does not disallow `/s/`, on purpose:
+fetching a view page opens nothing, and a crawler that may not fetch it never
+reads its `noindex`. It also lets the link preview fetchers that obey
+`robots.txt` keep showing the card.
 
 ## Notes / hardening ideas
 
