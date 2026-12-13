@@ -2,31 +2,53 @@ package main
 
 // What an instance tells search engines and AI crawlers: robots.txt,
 // sitemap.xml and llms.txt. The create page is the only thing to index. A
-// link to a secret and the API are disallowed here, and they answer
-// X-Robots-Tag: noindex for the crawlers that come anyway (headers.go).
+// view page, the API and everything else answer X-Robots-Tag: noindex
+// (headers.go).
 
 import (
 	"bytes"
 	_ "embed"
 	"encoding/xml"
+	"errors"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+	"unicode"
 )
 
-// robotsTxt allows the create page and keeps crawlers away from the secret
-// links and the API. The Disallow lines come before Allow for the crawlers
-// that stop at the first rule that matches instead of taking the longest.
-// Content-Signal (contentsignals.org) says what the page may be used for.
-const robotsTxt = `User-agent: *
-Content-Signal: search=yes, ai-input=yes, ai-train=yes
-Disallow: /s/
-Disallow: /api/
-Allow: /
+// robotsTxt allows the create page, keeps crawlers away from the API and
+// names the sitemap. Disallow comes before Allow for the crawlers that stop
+// at the first rule that matches instead of taking the longest.
+//
+// /s/ is not disallowed, on purpose. Fetching a view page opens nothing, and
+// a crawler that may not fetch it never reads the noindex it answers with, so
+// the link could still be listed by its address alone. Leaving it open also
+// lets the link preview fetchers that obey robots.txt keep showing the card.
+//
+// contentSignal is CONTENT_SIGNAL: empty leaves the line out.
+func robotsTxt(baseURL, contentSignal string) []byte {
+	var b strings.Builder
+	b.WriteString("User-agent: *\n")
+	if contentSignal != "" {
+		b.WriteString("Content-Signal: " + contentSignal + "\n")
+	}
+	b.WriteString("Disallow: /api/\nAllow: /\n\nSitemap: " + baseURL + "/sitemap.xml\n")
+	return []byte(b.String())
+}
 
-Sitemap: {{BASE_URL}}/sitemap.xml
-`
+// parseContentSignal checks CONTENT_SIGNAL, the text robots.txt gives after
+// "Content-Signal: " (contentsignals.org), for example
+// "search=yes, ai-input=yes, ai-train=no". It says what the create page may
+// be used for, which is for whoever runs the instance to decide, so there is
+// no default. The value goes into robots.txt as it is: it has to be one line.
+func parseContentSignal(value string) (string, error) {
+	value = strings.TrimSpace(value)
+	if strings.ContainsFunc(value, unicode.IsControl) {
+		return "", errors.New("CONTENT_SIGNAL must be one line, without control characters")
+	}
+	return value, nil
+}
 
 // llmsTxt describes the tool for language models (llmstxt.org). It is written
 // by hand from what the create page and the README say.
@@ -75,10 +97,8 @@ func serveFile(contentType string, body []byte) http.HandlerFunc {
 // crawlerRoutes adds the three files. They are plain text and XML, so the base
 // URL goes in as it is, except in the sitemap, which escapes it.
 func (s *server) crawlerRoutes(mux *http.ServeMux) {
-	fill := func(text []byte) []byte {
-		return bytes.ReplaceAll(text, []byte(baseURLPlaceholder), []byte(s.cfg.baseURL))
-	}
-	mux.HandleFunc("GET /robots.txt", serveFile("text/plain; charset=utf-8", fill([]byte(robotsTxt))))
+	mux.HandleFunc("GET /robots.txt", serveFile("text/plain; charset=utf-8", robotsTxt(s.cfg.baseURL, s.cfg.contentSignal)))
 	mux.HandleFunc("GET /sitemap.xml", serveFile("application/xml; charset=utf-8", sitemapXML(s.cfg.baseURL, buildDate())))
-	mux.HandleFunc("GET /llms.txt", serveFile("text/plain; charset=utf-8", fill(llmsTxt)))
+	llms := bytes.ReplaceAll(llmsTxt, []byte(baseURLPlaceholder), []byte(s.cfg.baseURL))
+	mux.HandleFunc("GET /llms.txt", serveFile("text/plain; charset=utf-8", llms))
 }

@@ -211,6 +211,7 @@ the previous binary for rollback, swap, restart the unit. Keep
 | `REDIS_ADDR` | `127.0.0.1:6379` | redis address |
 | `REDIS_PASSWORD` | _(empty)_ | redis auth |
 | `BASE_URL` | `http://localhost:$PORT` | used to build share links, and the absolute URLs the create page and the crawler files give (canonical, link preview, sitemap) |
+| `CONTENT_SIGNAL` | _(empty)_ | the text after `Content-Signal: ` in `robots.txt`, for example `search=yes, ai-input=yes, ai-train=no`; empty leaves the line out. One line, or the server does not start. See [Search engines](#search-engines) |
 | `DEFAULT_TTL_SECONDS` | `86400` | default lifetime |
 | `MAX_TTL_SECONDS` | `604800` | TTL ceiling |
 | `MAX_CIPHERTEXT_BYTES` | `262144` | max blob size |
@@ -284,10 +285,10 @@ Every response (pages, API, static files, errors) carries:
 an inline `<script>`, `<style>`, `style=` or `on*=` attribute, or if a script
 under `web/` uses an HTML sink (`innerHTML`, `outerHTML`, `insertAdjacentHTML`,
 `document.write`, ...). Localized rich text is built from a fixed allowlist of
-elements (`b`, `span`, `br`) with no attributes. The one inline block allowed
-is the JSON-LD of the create page: a `<script type="application/ld+json">` is
-data that a browser never runs, so the CSP does not apply to it. The view
-page has none.
+elements (`b`, `span`, `br`) with no attributes. The only inline blocks
+allowed are the JSON-LD of the create page: a
+`<script type="application/ld+json">` is data that a browser never runs, so
+the CSP does not apply to it. The view page has none.
 
 `POST /api/secret` only accepts `Content-Type: application/json` (415
 otherwise), so a cross-site form or a `text/plain` "simple" request cannot
@@ -309,10 +310,11 @@ so the server sends them gzipped itself.
 ## Search engines
 
 Only the create page is there to be found. It has a canonical link, Open Graph
-tags and a JSON-LD `WebApplication` block, and its Spanish text is in the HTML,
-so it reads without JavaScript; `i18n.js` writes the same strings again on
-load, or the English ones. `tests/i18n.test.mjs` fails if the page and the
-Spanish dictionary drift apart.
+tags and two JSON-LD blocks (`WebApplication`, and `FAQPage` with the four
+questions the page answers), and its Spanish text is in the HTML, so it reads
+without JavaScript; `i18n.js` writes the same strings again on load, or the
+English ones. `tests/i18n.test.mjs` fails if the page, its `FAQPage` block and
+the Spanish dictionary drift apart.
 
 A view page answers `X-Robots-Tag: noindex, nofollow`, and says it in a
 `<meta>` too. So do the API, `/healthz`, `/install.sh`, the raw page templates
@@ -322,12 +324,14 @@ later gets it until it is listed in `indexable` (`headers.go`).
 
 | Path | What it says |
 | --- | --- |
-| `/robots.txt` | `Disallow` for `/s/` and `/api/`, the sitemap, and a [Content-Signal](https://contentsignals.org/) line that allows search, AI answers and AI training on the create page. Change `robotsTxt` in `crawlers.go` if your instance should say something else |
+| `/robots.txt` | `Disallow: /api/`, `Allow: /` and the sitemap. With `CONTENT_SIGNAL` set, also a [Content-Signal](https://contentsignals.org/) line: what the create page may be used for (search, AI answers, AI training) is for whoever runs the instance to say, so there is no default |
 | `/sitemap.xml` | the create page, dated with the build of the binary |
 | `/llms.txt` | what the tool is and when to use it, for language models ([llmstxt.org](https://llmstxt.org/)) |
 
-All three use `BASE_URL`. A link preview fetcher that obeys `robots.txt` no
-longer fetches `/s/` links, so it shows them without the card.
+All three use `BASE_URL`. `robots.txt` does not disallow `/s/`, on purpose:
+fetching a view page opens nothing, and a crawler that may not fetch it never
+reads its `noindex`. It also lets the link preview fetchers that obey
+`robots.txt` keep showing the card.
 
 ## Notes / hardening ideas
 

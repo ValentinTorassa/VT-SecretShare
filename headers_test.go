@@ -182,9 +182,10 @@ func TestAcceptsGzip(t *testing.T) {
 	}
 }
 
-// jsonLDBlock is the structured data of the create page, the one inline
-// <script> there is. Its type makes it data: a browser does not run it, so
-// the CSP has nothing to block. crawlers_test.go checks what is inside.
+// jsonLDBlock matches the structured data of the create page, the only inline
+// <script> blocks there are. Their type makes them data: a browser does not
+// run them, so the CSP has nothing to block. crawlers_test.go checks what is
+// inside.
 var jsonLDBlock = regexp.MustCompile(`(?s)<script type="application/ld\+json">(.*?)</script>`)
 
 // The CSP blocks inline code, so the pages must not have any: it would fail

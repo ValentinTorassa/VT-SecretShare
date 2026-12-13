@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"encoding/xml"
+	"html"
 	"net/http"
 	"regexp"
 	"strings"
@@ -16,7 +17,12 @@ import (
 
 func fetch(t *testing.T, path string) string {
 	t.Helper()
-	h := newServer(testConfig(), deadStore(t)).routes()
+	return fetchWith(t, testConfig(), path)
+}
+
+func fetchWith(t *testing.T, cfg config, path string) string {
+	t.Helper()
+	h := newServer(cfg, deadStore(t)).routes()
 	rec := do(t, h, request{method: http.MethodGet, path: path, remote: "127.0.0.1:1"})
 	if rec.Code != http.StatusOK {
 		t.Fatalf("%s: status %d", path, rec.Code)
@@ -49,12 +55,36 @@ func TestCreatePageHead(t *testing.T) {
 	}
 }
 
+// structuredData returns the JSON-LD block of that @type. The create page has
+// two: what the tool is, and the questions it answers further down.
+func structuredData(t *testing.T, page, kind string) string {
+	t.Helper()
+	blocks := jsonLDBlock.FindAllStringSubmatch(page, -1)
+	if len(blocks) != 2 {
+		t.Fatalf("%d JSON-LD blocks, want 2 (WebApplication and FAQPage)", len(blocks))
+	}
+	for _, block := range blocks {
+		var head struct {
+			Context string `json:"@context"`
+			Type    string `json:"@type"`
+		}
+		if err := json.Unmarshal([]byte(block[1]), &head); err != nil {
+			t.Fatalf("a JSON-LD block does not parse: %v\n%s", err, block[1])
+		}
+		if head.Context != "https://schema.org" {
+			t.Errorf("%s: @context %q", head.Type, head.Context)
+		}
+		if head.Type == kind {
+			return block[1]
+		}
+	}
+	t.Fatalf("no %s block", kind)
+	return ""
+}
+
 func TestCreatePageStructuredData(t *testing.T) {
 	page := fetch(t, "/")
-	blocks := jsonLDBlock.FindAllStringSubmatch(page, -1)
-	if len(blocks) != 1 {
-		t.Fatalf("%d JSON-LD blocks, want 1", len(blocks))
-	}
+	block := structuredData(t, page, "WebApplication")
 	var app struct {
 		Context     string `json:"@context"`
 		Type        string `json:"@type"`
@@ -76,8 +106,8 @@ func TestCreatePageStructuredData(t *testing.T) {
 			Name string `json:"name"`
 		} `json:"publisher"`
 	}
-	if err := json.Unmarshal([]byte(blocks[0][1]), &app); err != nil {
-		t.Fatalf("the JSON-LD does not parse: %v\n%s", err, blocks[0][1])
+	if err := json.Unmarshal([]byte(block), &app); err != nil {
+		t.Fatalf("the JSON-LD does not parse: %v\n%s", err, block)
 	}
 	description := metaDescription.FindStringSubmatch(page)
 	if description == nil {
@@ -105,6 +135,45 @@ func TestCreatePageStructuredData(t *testing.T) {
 	}
 	if !app.Free {
 		t.Error("isAccessibleForFree is not true")
+	}
+}
+
+// The FAQPage block repeats the four questions a person reads further down
+// the page, and nothing else: same questions, same answers, same order.
+// tests/i18n.test.mjs holds both to the Spanish dictionary.
+func TestCreatePageFAQStructuredData(t *testing.T) {
+	page := fetch(t, "/")
+	var faq struct {
+		Language string `json:"inLanguage"`
+		Entities []struct {
+			Type   string `json:"@type"`
+			Name   string `json:"name"`
+			Answer struct {
+				Type string `json:"@type"`
+				Text string `json:"text"`
+			} `json:"acceptedAnswer"`
+		} `json:"mainEntity"`
+	}
+	if err := json.Unmarshal([]byte(structuredData(t, page, "FAQPage")), &faq); err != nil {
+		t.Fatal(err)
+	}
+	if faq.Language != "es" {
+		t.Errorf("inLanguage %q want es", faq.Language)
+	}
+	onPage := regexp.MustCompile(`<h3 data-i18n="faq\d+_q">([^<]+)</h3><p data-i18n="faq\d+_a">([^<]+)</p>`).FindAllStringSubmatch(page, -1)
+	if len(onPage) != 4 || len(faq.Entities) != len(onPage) {
+		t.Fatalf("%d questions on the page and %d in the JSON-LD, want 4 and 4", len(onPage), len(faq.Entities))
+	}
+	for i, entity := range faq.Entities {
+		if entity.Type != "Question" || entity.Answer.Type != "Answer" {
+			t.Errorf("question %d: types %q and %q", i+1, entity.Type, entity.Answer.Type)
+		}
+		if want := html.UnescapeString(onPage[i][1]); entity.Name != want {
+			t.Errorf("question %d: %q, the page says %q", i+1, entity.Name, want)
+		}
+		if want := html.UnescapeString(onPage[i][2]); entity.Answer.Text != want {
+			t.Errorf("answer %d: %q, the page says %q", i+1, entity.Answer.Text, want)
+		}
 	}
 }
 
@@ -166,16 +235,56 @@ func TestIndexable(t *testing.T) {
 	}
 }
 
+// /s/ is not disallowed: a crawler has to be able to fetch a view page to
+// read its noindex. Without CONTENT_SIGNAL there is no Content-Signal line.
 func TestRobotsTxt(t *testing.T) {
 	const want = "User-agent: *\n" +
-		"Content-Signal: search=yes, ai-input=yes, ai-train=yes\n" +
-		"Disallow: /s/\n" +
 		"Disallow: /api/\n" +
 		"Allow: /\n" +
 		"\n" +
 		"Sitemap: http://example.test/sitemap.xml\n"
 	if got := fetch(t, "/robots.txt"); got != want {
 		t.Errorf("robots.txt:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestRobotsTxtWithAContentSignal(t *testing.T) {
+	cfg := testConfig()
+	cfg.contentSignal = "search=yes, ai-input=yes, ai-train=no"
+	const want = "User-agent: *\n" +
+		"Content-Signal: search=yes, ai-input=yes, ai-train=no\n" +
+		"Disallow: /api/\n" +
+		"Allow: /\n" +
+		"\n" +
+		"Sitemap: http://example.test/sitemap.xml\n"
+	if got := fetchWith(t, cfg, "/robots.txt"); got != want {
+		t.Errorf("robots.txt:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+// CONTENT_SIGNAL goes into robots.txt as it is, so it must not be able to add
+// a line of its own.
+func TestParseContentSignal(t *testing.T) {
+	for value, want := range map[string]string{
+		"":                            "",
+		"   ":                         "",
+		"search=yes":                  "search=yes",
+		" search=yes, ai-train=no \n": "search=yes, ai-train=no",
+		"search=yes,ai-input=yes":     "search=yes,ai-input=yes",
+	} {
+		if got, err := parseContentSignal(value); err != nil || got != want {
+			t.Errorf("parseContentSignal(%q) = %q, %v, want %q", value, got, err, want)
+		}
+	}
+	for _, value := range []string{
+		"search=yes\nDisallow: /",
+		"search=yes\r\nUser-agent: x",
+		"search=yes\tai-train=no",
+		"search=yes\x00",
+	} {
+		if got, err := parseContentSignal(value); err == nil {
+			t.Errorf("parseContentSignal(%q) = %q, want an error", value, got)
+		}
 	}
 }
 

@@ -9,9 +9,9 @@ package main
 // <script>, import maps, event-handler attributes or style attributes, no
 // eval, nothing from a CDN. web/ is written to fit it (see headers_test.go).
 // The typeface is vendored under web/fonts for the same reason, which is what
-// font-src 'self' is for. The create page has one inline block, its JSON-LD
-// for search engines: a <script> of that type is data that a browser never
-// runs, so the policy does not apply to it. The view page has none.
+// font-src 'self' is for. The only inline blocks are the JSON-LD of the create
+// page, for search engines: a <script> of that type is data that a browser
+// never runs, so the policy does not apply to it. The view page has none.
 
 import (
 	"bytes"
@@ -119,8 +119,9 @@ func securityHeaders(next http.Handler) http.Handler {
 
 // robotsTag keeps a response out of search engines. It goes on everything that
 // indexable does not list: a view page, the API, the installer and every
-// error. A link to a secret must not end up in an index, also when a crawler
-// ignores robots.txt, and a route added later stays out until it is listed.
+// error. A link to a secret must not end up in an index, and a route added
+// later stays out until it is listed. robots.txt leaves /s/ open so that a
+// crawler can fetch a view page and read this.
 const robotsTag = "noindex, nofollow"
 
 // indexable reports whether a response goes out without X-Robots-Tag: the
@@ -143,9 +144,9 @@ const assetVersionPlaceholder = "{{ASSET_VERSION}}"
 // do the canonical link and og:url.
 const baseURLPlaceholder = "{{BASE_URL}}"
 
-// baseURLJSONPlaceholder is the base URL again, for the JSON-LD block of the
-// create page. A browser does not decode HTML escapes inside a <script>, so
-// there the URL is escaped as JSON instead.
+// baseURLJSONPlaceholder is the base URL again, for the JSON-LD of the create
+// page. A browser does not decode HTML escapes inside a <script>, so there
+// the URL is escaped as JSON instead.
 const baseURLJSONPlaceholder = "{{BASE_URL_JSON}}"
 
 // assetVersion is a short hash of everything under web/. Browsers and the

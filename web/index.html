@@ -50,6 +50,47 @@
   }
 }
 </script>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "inLanguage": "es",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "¿El servidor puede leer mi secreto?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "No. Le llega cifrado, y la clave nunca llega al servidor: va en la parte del link después del #, que los navegadores no mandan."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "¿Qué pasa si nadie lo abre?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Se borra solo cuando vence: a los 10 minutos, a la hora, al día o a los 7 días, según lo que elijas."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "¿Y si alguien abre el link antes?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Se borra igual. Quien tenía que recibirlo ve que ya no existe, y así sabés que hay que cambiar esa clave."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "¿Lo puedo correr en mi servidor?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Sí. Es código abierto, con licencia Apache 2.0: un servidor en Go con Redis que se levanta con Docker Compose."
+      }
+    }
+  ]
+}
+</script>
 </head>
 <body>
 <header class="nav">

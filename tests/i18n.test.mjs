@@ -59,3 +59,18 @@ test('placeholders and aria-labels hold their Spanish string', () => {
     }
   }
 });
+
+// The FAQPage structured data says the four questions of the page a third
+// time, as JSON inside a <script> that i18n.js never touches. Hold it to the
+// dictionary as well, question by question, in the order the page shows them.
+test('the FAQPage JSON-LD holds the questions and answers of the page', () => {
+  const blocks = [...page.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)].map((m) => JSON.parse(m[1]));
+  const faq = blocks.filter((block) => block['@type'] === 'FAQPage');
+  assert.equal(faq.length, 1);
+  const shown = [...page.matchAll(/\sdata-i18n="(faq\d+)_q"/g)].map((m) => m[1]);
+  assert.equal(shown.length, 4);
+  assert.deepEqual(
+    faq[0].mainEntity.map((q) => [q['@type'], q.name, q.acceptedAnswer['@type'], q.acceptedAnswer.text]),
+    shown.map((key) => ['Question', DICT.es[key + '_q'], 'Answer', DICT.es[key + '_a']]),
+  );
+});

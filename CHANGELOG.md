@@ -28,13 +28,17 @@ Notable changes to VT-SecretShare. Versions follow [Semantic Versioning](https:/
 - Only the create page is indexable. A view page sends
   `X-Robots-Tag: noindex, nofollow` and says it in a `<meta>` too, and so do
   the API, `/healthz`, `/install.sh` and every error.
-- New `/robots.txt` (disallows `/s/` and `/api/`, names the sitemap and
-  carries a Content-Signal line), `/sitemap.xml` (the create page) and
-  `/llms.txt` (what the tool is, for language models).
-- The create page has a canonical link, `og:url`, `og:locale` and a JSON-LD
-  `WebApplication` block. Its Spanish text is in the HTML instead of being
-  written by `i18n.js` on load, so it reads without JavaScript. Nothing
-  changes on screen.
+- New `/robots.txt` (disallows `/api/` and names the sitemap),
+  `/sitemap.xml` (the create page) and `/llms.txt` (what the tool is, for
+  language models). `/s/` stays open in `robots.txt`, so a crawler can fetch
+  a view page and read its `noindex`, and link previews keep working.
+- New `CONTENT_SIGNAL` variable: its value becomes the `Content-Signal` line
+  of `robots.txt`. Empty by default, which leaves the line out.
+- The create page has a canonical link, `og:url`, `og:locale` and JSON-LD:
+  a `WebApplication` block, and a `FAQPage` block with the four questions it
+  answers. Its Spanish text is in the HTML instead of being written by
+  `i18n.js` on load, so it reads without JavaScript. Nothing changes on
+  screen.
 
 ## 1.1.0 - 2026-11-27
 
