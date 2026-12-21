@@ -188,6 +188,28 @@ func TestOpenToAFileNeverPrintsTheSecret(t *testing.T) {
 	}
 }
 
+// The mode given to OpenFile is only for a new file: a .env that was there and
+// readable by others has to be closed to them before the secret goes in.
+func TestOpenToAnExistingFileMakesItPrivate(t *testing.T) {
+	f := newFake(t)
+	target := filepath.Join(t.TempDir(), ".env")
+	if err := os.WriteFile(target, []byte("a longer previous content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, errOut := vtss(t, "", "open", send(t, f, "token-123"), "-o", target); code != exitOK {
+		t.Fatalf("exit %d, %q", code, errOut)
+	}
+	got, _ := os.ReadFile(target)
+	info, _ := os.Stat(target)
+	if string(got) != "token-123" || info.Mode().Perm() != 0o600 {
+		t.Fatalf("file %q, mode %v", got, info.Mode().Perm())
+	}
+	// A device or a pipe has no mode to close and nothing to empty.
+	if code, out, errOut := vtss(t, "", "open", send(t, f, "x"), "-o", os.DevNull); code != exitOK || out != "" {
+		t.Fatalf("-o %s: exit %d, %q, %q", os.DevNull, code, out, errOut)
+	}
+}
+
 // Opening deletes the secret, so a file that cannot be written must be found
 // out before the request, and a link that is gone must not wipe a file.
 func TestOpenToAFileDoesNotLoseAnything(t *testing.T) {
@@ -202,7 +224,7 @@ func TestOpenToAFileDoesNotLoseAnything(t *testing.T) {
 	}
 
 	existing := filepath.Join(t.TempDir(), "keep.txt")
-	if err := os.WriteFile(existing, []byte("previous content"), 0o600); err != nil {
+	if err := os.WriteFile(existing, []byte("previous content"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	if code, _, _ := vtss(t, "", "open", link, "-o", existing); code != exitGone {
@@ -210,6 +232,9 @@ func TestOpenToAFileDoesNotLoseAnything(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(existing); string(got) != "previous content" {
 		t.Fatalf("a gone link wiped the file: %q", got)
+	}
+	if info, _ := os.Stat(existing); info.Mode().Perm() != 0o644 {
+		t.Fatalf("a gone link changed the file's mode to %v", info.Mode().Perm())
 	}
 	fresh := filepath.Join(t.TempDir(), "new.txt")
 	vtss(t, "", "open", link, "-o", fresh)
@@ -280,6 +305,17 @@ func TestJSONOutput(t *testing.T) {
 	}
 	if code != exitOK || json.Unmarshal([]byte(out), &opened) != nil || opened.Secret != "j" {
 		t.Fatalf("open --json: exit %d, %q", code, out)
+	}
+
+	// Bytes that are not text come out whole, under another name.
+	binary := "\x00\xff\xfekey"
+	code, out, _ = vtss(t, "", "open", send(t, f, binary), "--json")
+	var raw map[string]string
+	if code != exitOK || json.Unmarshal([]byte(out), &raw) != nil || len(raw) != 1 {
+		t.Fatalf("open --json, binary: exit %d, %q", code, out)
+	}
+	if got, err := base64.StdEncoding.DecodeString(raw["secret_base64"]); err != nil || string(got) != binary {
+		t.Fatalf("open --json, binary: %q, %v", got, err)
 	}
 }
 
