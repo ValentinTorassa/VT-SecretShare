@@ -11,6 +11,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -23,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"golang.org/x/term"
 
@@ -318,31 +320,48 @@ func (a *app) open(args []string) int {
 	// cannot be written must fail while the secret still exists. An existing
 	// file keeps its content until the secret is in hand.
 	var file *os.File
-	created := false
+	hasContent := false // an earlier file, to be emptied
+	undo := func() {}   // leaves the path as it was, when there is no secret to write
 	if output != "" {
-		_, statErr := os.Stat(output)
-		created = errors.Is(statErr, os.ErrNotExist)
+		info, statErr := os.Stat(output)
 		file, err = os.OpenFile(output, os.O_WRONLY|os.O_CREATE, 0o600)
 		if err != nil {
 			return a.fail(exitError, "cannot write %s: %v (the secret was not opened)", output, err)
 		}
 		defer file.Close()
+		switch {
+		case errors.Is(statErr, os.ErrNotExist):
+			undo = func() {
+				file.Close()
+				os.Remove(output)
+			}
+		case statErr == nil && info.Mode().IsRegular(): // not a pipe or a device
+			hasContent = true
+			if info.Mode().Perm()&0o077 == 0 {
+				break
+			}
+			// The mode above is only for a new file. This one was there, open to others.
+			if err := file.Chmod(0o600); err != nil {
+				return a.fail(exitError, "cannot make %s private: %v (the secret was not opened)", output, err)
+			}
+			undo = func() { file.Chmod(info.Mode().Perm()) }
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	secret, err := a.client().Reveal(ctx, link)
 	if err != nil {
-		if created {
-			file.Close()
-			os.Remove(output)
-		}
+		undo()
 		return a.failErr(err)
 	}
 
 	switch {
 	case file != nil:
-		err := file.Truncate(0)
+		var err error
+		if hasContent {
+			err = file.Truncate(0)
+		}
 		if err == nil {
 			_, err = file.Write(secret)
 		}
@@ -357,6 +376,10 @@ func (a *app) open(args []string) int {
 			fmt.Fprintf(a.stderr, "Secret written to %s and deleted from the server.\n", output)
 		}
 	case asJSON:
+		// JSON strings are text: other bytes would come out as U+FFFD, with no copy left.
+		if !utf8.Valid(secret) {
+			return a.printJSON(map[string]any{"secret_base64": base64.StdEncoding.EncodeToString(secret)})
+		}
 		return a.printJSON(map[string]any{"secret": string(secret)})
 	default:
 		a.stdout.Write(secret)

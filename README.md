@@ -71,13 +71,14 @@ vtss status '<link>'                 # "unopened: expires in 1 day", without ope
 - **Made to be piped.** The link (or the secret) is the only thing on stdout.
   What is said to a person goes to stderr, and only when a terminal is attached.
   `--json` gives `{"url","id","expires_at","ttl_seconds"}` on send and
-  `{"secret"}` on open.
+  `{"secret"}` on open, or `{"secret_base64"}` when the secret is not text.
 - **The secret is read from stdin, never from the arguments**, so it does not
   end up in the shell history or the process list. One trailing newline (the
   one `echo` adds) is dropped.
 - **`open` cannot lose the secret to a bad path.** With `-o` the file is opened
   before the request, so an unwritable path fails while the secret still
   exists, and a link that is already gone leaves an existing file untouched.
+  A file that others could read becomes `0600` before the secret is written.
 - **Your own instance:** `--server https://secretshare.example.com` or
   `VTSS_SERVER`. `open` and `status` take the server from the link.
 - **`--ttl`** takes `10m`, `1h`, `1d`, `7d` (default `1d`); the server applies
