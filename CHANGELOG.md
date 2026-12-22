@@ -2,7 +2,18 @@
 
 Notable changes to VT-SecretShare. Versions follow [Semantic Versioning](https://semver.org/).
 
-## Unreleased
+## 1.2.0 - 2026-12-21
+
+### vtss
+
+- `vtss open -o` over a file that already exists makes it private (`0600`)
+  before writing the secret. It used to keep the file's old mode, so a file
+  that others could read stayed readable. If there is no secret to write, the
+  file gets its mode back.
+- `vtss open --json` returns `secret_base64` when the secret is not text. Its
+  bytes used to come out as U+FFFD, and by then the server had deleted the only
+  copy. Text secrets still come in `secret`.
+- `-o` works with a pipe or a device, such as `/dev/null`.
 
 ### Interface
 
