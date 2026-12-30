@@ -24,6 +24,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/term"
@@ -45,7 +46,7 @@ const (
 	exitUsage    = 2
 	exitGone     = 3 // already opened, expired, or wrong link
 	exitWrongKey = 4 // the link's key does not match; the secret is intact
-	exitRetry    = 5 // rate limited or store down; nothing was opened
+	exitRetry    = 5 // rate limited, store down or full; nothing was opened or stored
 )
 
 const usage = `vtss - share a secret with a link that opens once
@@ -79,7 +80,7 @@ Opening:
 
 Output: the link or the secret is the only thing on stdout.
 Exit codes: 0 ok, 1 error, 2 usage, 3 gone (opened, expired or wrong link),
-4 wrong key (secret intact), 5 try again later (secret intact).
+4 wrong key (secret intact), 5 try again later (nothing opened or stored).
 `
 
 func main() {
@@ -124,7 +125,7 @@ func (a *app) failErr(err error) int {
 		return a.fail(exitGone, "%v", err)
 	case errors.Is(err, secretshare.ErrWrongKey):
 		return a.fail(exitWrongKey, "%v", err)
-	case errors.As(err, &retry):
+	case errors.As(err, &retry), errors.Is(err, secretshare.ErrFull):
 		return a.fail(exitRetry, "%v", err)
 	}
 	return a.fail(exitError, "%v", err)
@@ -153,7 +154,8 @@ func (a *app) client() *secretshare.Client {
 	return &secretshare.Client{UserAgent: "vtss/" + versionString()}
 }
 
-func isTerminal(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
+// A variable so the tests can stand in for a terminal.
+var isTerminal = func(f *os.File) bool { return term.IsTerminal(int(f.Fd())) }
 
 // ---- send ----
 
@@ -368,8 +370,10 @@ func (a *app) open(args []string) int {
 		if err != nil {
 			// The server already deleted it: do not lose the only copy.
 			fmt.Fprintf(a.stderr, "vtss: could not write %s: %v. The secret is already deleted from the server, so here it is:\n", output, err)
-			a.stdout.Write(secret)
-			fmt.Fprintln(a.stdout)
+			a.printSecret(secret)
+			if !isTerminal(a.stdout) {
+				fmt.Fprintln(a.stdout)
+			}
 			return exitError
 		}
 		if isTerminal(a.stderr) {
@@ -382,13 +386,43 @@ func (a *app) open(args []string) int {
 		}
 		return a.printJSON(map[string]any{"secret": string(secret)})
 	default:
-		a.stdout.Write(secret)
-		// A pipe gets the secret byte for byte; a terminal gets a line end.
-		if isTerminal(a.stdout) {
-			fmt.Fprintln(a.stdout)
-		}
+		a.printSecret(secret)
 	}
 	return exitOK
+}
+
+// printSecret writes the secret to stdout. A pipe gets it byte for byte. A
+// terminal acts on control characters instead of showing them, so there they
+// come out escaped, and the secret gets a line end.
+func (a *app) printSecret(secret []byte) {
+	if !isTerminal(a.stdout) {
+		a.stdout.Write(secret)
+		return
+	}
+	shown := escapeControls(secret)
+	fmt.Fprintln(a.stdout, shown)
+	if shown != string(secret) {
+		fmt.Fprintln(a.stderr, `vtss: the secret has bytes a terminal does not print; they are shown escaped, like \x1b`)
+	}
+}
+
+// escapeControls spells out control characters other than newline and tab, and
+// bytes that are not UTF-8, as \x1b or \u009b.
+func escapeControls(b []byte) string {
+	var out strings.Builder
+	for len(b) > 0 {
+		r, size := utf8.DecodeRune(b)
+		switch {
+		case r == utf8.RuneError && size == 1, r < utf8.RuneSelf && unicode.IsControl(r) && r != '\n' && r != '\t':
+			fmt.Fprintf(&out, `\x%02x`, b[0])
+		case r >= utf8.RuneSelf && unicode.IsControl(r):
+			fmt.Fprintf(&out, `\u%04x`, r)
+		default:
+			out.Write(b[:size])
+		}
+		b = b[size:]
+	}
+	return out.String()
 }
 
 // splitLink pulls the link out of the arguments so flags may come before or

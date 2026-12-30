@@ -11,6 +11,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
@@ -49,6 +50,7 @@ type config struct {
 	baseURL       string
 	contentSignal string // CONTENT_SIGNAL, for robots.txt; see parseContentSignal
 	maxCipherLen  int
+	maxStored     int64 // MAX_STORED_BYTES, for all secrets together; see saveScript
 	defaultTTL    time.Duration
 	maxTTL        time.Duration
 
@@ -72,6 +74,7 @@ func loadConfig() config {
 		redisPassword: env("REDIS_PASSWORD", ""),
 		baseURL:       strings.TrimRight(env("BASE_URL", ""), "/"),
 		maxCipherLen:  envInt("MAX_CIPHERTEXT_BYTES", 256*1024), // ~256 KB ciphertext
+		maxStored:     int64(envInt("MAX_STORED_BYTES", 1<<30)), // 1 GiB in Redis
 		defaultTTL:    time.Duration(envInt("DEFAULT_TTL_SECONDS", 24*3600)) * time.Second,
 		maxTTL:        time.Duration(envInt("MAX_TTL_SECONDS", 7*24*3600)) * time.Second,
 
@@ -106,6 +109,7 @@ type server struct {
 }
 
 func newServer(cfg config, store *Store) *server {
+	store.maxBytes = cfg.maxStored
 	salt := []byte(cfg.rateLimitSalt)
 	if len(salt) == 0 {
 		// Without a configured salt, counter keys change on every restart, so
@@ -121,7 +125,7 @@ func newServer(cfg config, store *Store) *server {
 		// Creating is not a guessing surface, and with Redis down the Save that
 		// follows fails anyway, so a limiter outage should not block anyone:
 		// fail open (with a log line).
-		createLimiter: &rateLimiter{name: "create", limit: int64(cfg.createLimit), window: cfg.createWindow, failOpen: true, store: store, salt: salt},
+		createLimiter: &rateLimiter{name: "create", limit: int64(cfg.createLimit), siteLimit: int64(cfg.createLimit) * siteAllowance, window: cfg.createWindow, failOpen: true, store: store, salt: salt},
 		// Reading is the brute-force surface (reveal, and meta as an existence
 		// oracle). If we cannot count, we refuse rather than go silently
 		// unlimited: fail closed. It costs nothing, since the secret lives in
@@ -141,6 +145,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /install.sh", handleInstallScript)
 	s.crawlerRoutes(mux)
 	mux.Handle("GET /web/", http.FileServerFS(webFS))
+	mux.HandleFunc("GET /web/app.css", serveStylesheet())
 	return securityHeaders(mux)
 }
 
@@ -184,6 +189,9 @@ func main() {
 	}
 	log.Printf("rate limits per client: create %s (fail-open), read %s (fail-closed); trusted proxies %v; key salt: %s",
 		describeLimit(cfg.createLimit, cfg.createWindow), describeLimit(cfg.readLimit, cfg.readWindow), cfg.trustedProxies, saltSource)
+	if cfg.maxStored > 0 {
+		log.Printf("new secrets are refused while redis holds more than %d bytes (MAX_STORED_BYTES)", cfg.maxStored)
+	}
 	log.Fatal(srv.ListenAndServe())
 }
 
@@ -295,6 +303,11 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Save(r.Context(), id, req.Ciphertext, req.VerifierHash, ttl); err != nil {
 		if errors.Is(err, ErrExists) {
 			writeErr(w, http.StatusConflict, "id collision, retry")
+			return
+		}
+		if errors.Is(err, ErrFull) {
+			log.Printf("create refused: %v", err)
+			writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "the server has no room for more secrets right now; nothing was stored, try again later", "code": "storage_full"})
 			return
 		}
 		log.Printf("save error: %v", err)
@@ -423,6 +436,21 @@ func (s *server) servePage(name string) http.HandlerFunc {
 func handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write(installScript)
+}
+
+// serveStylesheet serves app.css with the asset version filled in: its font URLs
+// carry ?v= like the ones in the pages, so a preloaded font is the same URL.
+func serveStylesheet() http.HandlerFunc {
+	css, err := webFS.ReadFile("web/app.css")
+	if err != nil {
+		log.Fatalf("missing embedded stylesheet: %v", err)
+	}
+	css = bytes.ReplaceAll(css, []byte(assetVersionPlaceholder), []byte(assetVersion()))
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(css)))
+		_, _ = w.Write(css)
+	}
 }
 
 // ---- helpers ----

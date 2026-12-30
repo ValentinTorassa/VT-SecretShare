@@ -350,6 +350,41 @@ func TestClientBucketGroupsIPv6By64(t *testing.T) {
 	}
 }
 
+func TestIPv6CreatesAreAlsoCountedPer48(t *testing.T) {
+	cfg := testConfig()
+	cfg.createLimit = 2
+	h := newServer(cfg, testStore(t)).routes()
+	create := func(cfIP string) int { return do(t, h, createReq("127.0.0.1:1", cfIP)).Code }
+	host := func(i int) string { return "2001:db8:1:" + strconv.FormatInt(int64(i), 16) + "::1" }
+
+	// One /64 over its own limit is refused and does not spend the /48's.
+	for i := range 2 + 3*siteAllowance {
+		want := http.StatusCreated
+		if i >= 2 {
+			want = http.StatusTooManyRequests
+		}
+		if got := create(host(0)); got != want {
+			t.Fatalf("create %d from one /64: %d, want %d", i, got, want)
+		}
+	}
+	// Its neighbours in the /48 share what is left.
+	for i := 1; i <= 2*siteAllowance-2; i++ {
+		if got := create(host(i)); got != http.StatusCreated {
+			t.Fatalf("create from /64 number %d: %d", i, got)
+		}
+	}
+	if got := create(host(500)); got != http.StatusTooManyRequests {
+		t.Fatalf("a new /64 of a /48 over its allowance: %d", got)
+	}
+	if got := create("2001:db8:2::1"); got != http.StatusCreated {
+		t.Fatalf("another /48: %d", got)
+	}
+	// Reads keep one budget per /64.
+	if rec := do(t, h, request{method: http.MethodGet, path: "/api/secret/x/meta", remote: "127.0.0.1:1", cfIP: host(500)}); rec.Code != http.StatusNotFound {
+		t.Fatalf("read from the same /48: %d", rec.Code)
+	}
+}
+
 func TestParseTrustedProxies(t *testing.T) {
 	got, err := parseTrustedProxies(" 127.0.0.0/8, ::1 ,172.17.0.1")
 	if err != nil || len(got) != 3 || !inPrefixes(netip.MustParseAddr("127.9.9.9"), got) || !inPrefixes(netip.MustParseAddr("::1"), got) || !inPrefixes(netip.MustParseAddr("172.17.0.1"), got) {

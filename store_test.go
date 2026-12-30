@@ -9,6 +9,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -213,5 +215,116 @@ func TestMalformedGuardedValueIsAnError(t *testing.T) {
 	}
 	if _, err := s.Burn(ctx, "broken", ""); err == nil || errors.Is(err, ErrNotFound) || errors.Is(err, ErrWrongKey) {
 		t.Fatalf("got %v, want a storage error", err)
+	}
+}
+
+// usedMemory is what the isolated Redis holds right now, as Save reads it.
+func usedMemory(t *testing.T, s *Store) int64 {
+	t.Helper()
+	info, err := s.rdb.InfoMap(context.Background(), "memory").Result()
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := strconv.ParseInt(info["Memory"]["used_memory"], 10, 64)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// fill saves 128 KB secrets until the store says it is full, and returns their ids.
+func fill(t *testing.T, s *Store, ttl time.Duration) []string {
+	t.Helper()
+	blob := strings.Repeat("a", 128*1024)
+	var ids []string
+	for i := range 100 {
+		id := fmt.Sprintf("fill-%d", i)
+		err := s.Save(context.Background(), id, blob, "", ttl)
+		if errors.Is(err, ErrFull) {
+			return ids
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	t.Fatal("the store never filled up")
+	return nil
+}
+
+func TestSaveRefusesOverTheTotalAndReadsFreeTheRoom(t *testing.T) {
+	s := testStore(t)
+	ctx := context.Background()
+	s.maxBytes = usedMemory(t, s) + 2<<20
+	ids := fill(t, s, time.Minute)
+	if len(ids) < 8 || len(ids) > 17 {
+		t.Fatalf("%d secrets of 128 KB fit in about 2 MB", len(ids))
+	}
+	// Refusing stores nothing and touches nothing that is there.
+	if err := s.Save(ctx, "late", strings.Repeat("a", 128*1024), "", time.Minute); !errors.Is(err, ErrFull) {
+		t.Fatalf("over the total: %v", err)
+	}
+	if _, err := s.TTL(ctx, "late"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("a refused secret is there: %v", err)
+	}
+	for _, id := range ids {
+		if value, err := s.Burn(ctx, id, ""); err != nil || len(value) != 128*1024 {
+			t.Fatalf("%s: %d bytes, %v", id, len(value), err)
+		}
+	}
+	if again := fill(t, s, time.Minute); len(again) < len(ids)-1 {
+		t.Fatalf("%d fit at first, %d after opening them all", len(ids), len(again))
+	}
+}
+
+func TestExpiredSecretsFreeTheRoom(t *testing.T) {
+	s := testStore(t)
+	s.maxBytes = usedMemory(t, s) + 2<<20
+	first := fill(t, s, 700*time.Millisecond)
+	// Nobody reads them: Redis drops them on its own.
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		if n, err := s.rdb.DBSize(context.Background()).Result(); err == nil && n == 0 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the secrets did not expire")
+		}
+	}
+	if again := fill(t, s, time.Minute); len(again) < len(first)-1 {
+		t.Fatalf("%d fit at first, %d after the first ones expired", len(first), len(again))
+	}
+}
+
+func TestSavesAtOnceStopAtTheTotal(t *testing.T) {
+	s := testStore(t)
+	s.maxBytes = usedMemory(t, s) + 2<<20
+	blob := strings.Repeat("a", 128*1024)
+	var stored atomic.Int32
+	var wg sync.WaitGroup
+	for i := range 64 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			err := s.Save(context.Background(), fmt.Sprintf("p-%d", i), blob, "", time.Minute)
+			if err == nil {
+				stored.Add(1)
+			} else if !errors.Is(err, ErrFull) {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	if n := stored.Load(); n > 17 {
+		t.Fatalf("%d secrets of 128 KB were stored in about 2 MB", n)
+	}
+}
+
+func TestNoTotalMeansNoLimit(t *testing.T) {
+	s := testStore(t)
+	for _, limit := range []int64{0, -1} {
+		s.maxBytes = limit
+		if err := s.Save(context.Background(), fmt.Sprintf("free%d", limit), "opaque", "", time.Minute); err != nil {
+			t.Fatalf("maxBytes %d: %v", limit, err)
+		}
 	}
 }

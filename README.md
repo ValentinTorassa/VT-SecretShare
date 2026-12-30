@@ -35,8 +35,8 @@ server already deleted it. Recorded against a local instance with a fake secret.
 - **Nothing to steal at rest.** Redis only ever holds ciphertext, with a hard TTL.
   Dump Redis, read the logs, inspect server memory - there is no plaintext and no key.
 
-So the entire server is basically: `SET key v1:<verifier hash>:<ciphertext> NX EX
-<ttl>` on create, and one Lua script (`GET`, compare the verifier hash, `DEL`) on
+So the entire server is basically: `SET key v1:<verifier hash>:<ciphertext> NX PX
+<ttl>` on create, while there is room, and one Lua script (`GET`, compare the verifier hash, `DEL`) on
 read. That's the whole persistence model. Redis is doing the security-relevant
 work (atomic check-and-burn + TTL expiry), which makes it a clean story for a
 video.
@@ -79,6 +79,9 @@ vtss status '<link>'                 # "unopened: expires in 1 day", without ope
   before the request, so an unwritable path fails while the secret still
   exists, and a link that is already gone leaves an existing file untouched.
   A file that others could read becomes `0600` before the secret is written.
+- **On a terminal, control characters are shown, not obeyed.** Anything but
+  newline and tab comes out escaped (`\x1b`), with a note on stderr. A pipe,
+  `-o` and `--json` get the exact bytes.
 - **Your own instance:** `--server https://secretshare.example.com` or
   `VTSS_SERVER`. `open` and `status` take the server from the link.
 - **`--ttl`** takes `10m`, `1h`, `1d`, `7d` (default `1d`); the server applies
@@ -91,7 +94,7 @@ vtss status '<link>'                 # "unopened: expires in 1 day", without ope
 | `2` | wrong usage |
 | `3` | the secret is gone: already opened, expired, or a wrong link |
 | `4` | the key in the link does not match; the secret is intact |
-| `5` | rate limited or store down; nothing was opened, try later |
+| `5` | rate limited, store down or full; nothing was opened or stored, try later |
 
 ### Agents
 
@@ -124,8 +127,8 @@ browser ──POST {verifier}──▶ Go ──Lua: GET, compare, DEL──▶ 
 - `headers.go` - security headers on every response, and the asset version.
 - `crawlers.go` - `robots.txt`, `sitemap.xml` and `llms.txt`. See
   [Search engines](#search-engines).
-- `store.go` - the only thing that talks to Redis (`SetNX`, the check-and-burn
-  script, `TTL`, plus the atomic rate-limit counter script).
+- `store.go` - the only thing that talks to Redis (the save and check-and-burn
+  scripts, `TTL`, plus the atomic rate-limit counter script).
 - `ratelimit.go` - per-client rate limiting and client-IP resolution.
 - `web/` - UI: `index.html` + `index.js` (create), `view.html` + `view.js`
   (reveal), `crypto.js` (WebCrypto), `ui.js` (page state, copy feedback),
@@ -216,7 +219,8 @@ the previous binary for rollback, swap, restart the unit. Keep
 | `DEFAULT_TTL_SECONDS` | `86400` | default lifetime |
 | `MAX_TTL_SECONDS` | `604800` | TTL ceiling |
 | `MAX_CIPHERTEXT_BYTES` | `262144` | max blob size |
-| `RATE_LIMIT_CREATE` | `20` | creates allowed per client per window (`0` disables) |
+| `MAX_STORED_BYTES` | `1073741824` | total for all secrets: while Redis holds more than this, new ones are refused with `507` (`0` disables). See [Storage limit](#storage-limit) |
+| `RATE_LIMIT_CREATE` | `20` | creates allowed per client per window (`0` disables); a whole IPv6 `/48` gets 10 times as many |
 | `RATE_LIMIT_CREATE_WINDOW_SECONDS` | `600` | create window |
 | `RATE_LIMIT_READ` | `30` | reveal + meta requests allowed per client per window (`0` disables) |
 | `RATE_LIMIT_READ_WINDOW_SECONDS` | `600` | read window |
@@ -237,6 +241,21 @@ the previous binary for rollback, swap, restart the unit. Keep
 Over a limit the API answers `429` with `Retry-After` (seconds until the window
 resets) and `{"error":"too many requests - try again in N seconds"}`.
 
+With no room left, `POST /api/secret` answers `507` with `"code":"storage_full"`
+and stores nothing. Opening secrets still works.
+
+## Storage limit
+
+`MAX_STORED_BYTES` (1 GiB by default) is compared with what Redis says it holds,
+its `used_memory`, in the same Lua script that stores the secret. There is no
+counter of our own: an expired or opened secret frees its memory, and the next
+create sees it. Two things follow:
+
+- Redis's own footprint (about 1 MB) and the rate-limit counters count too. So
+  does anything else kept in that Redis: give this app its own, or raise the
+  limit to match.
+- A Redis user with a restricted ACL needs permission to run `INFO`.
+
 ## Rate limiting
 
 - **Per client, counted in Redis.** A fixed window per client: one Lua script does
@@ -255,7 +274,9 @@ resets) and `{"error":"too many requests - try again in N seconds"}`.
   `TRUSTED_PROXY_CIDRS` (loopback by default, where `cloudflared` connects from).
   From any other peer the header is ignored and the socket address is used, so a
   direct LAN/tailnet connection cannot choose its own bucket. `X-Forwarded-For`
-  is never read. IPv6 clients are grouped per `/64`.
+  is never read. IPv6 clients are grouped per `/64`. Creating is also counted per
+  `/48`, with 10 times the allowance of one client: a single customer can hold a
+  whole `/48`, and some networks share one among many.
 - **No raw IPs at rest.** Counter keys are `ratelimit:{create|read}:` plus an
   HMAC-SHA256 of the client bucket under `RATE_LIMIT_SALT`, and they expire with
   their window (10 minutes by default). Client IPs are never logged. Without
@@ -295,11 +316,13 @@ the CSP does not apply to it. The view page has none.
 otherwise), so a cross-site form or a `text/plain` "simple" request cannot
 create secrets without a CORS preflight, which the server never grants.
 
-`/web/` files are served `immutable` for a year, and browsers and the Cloudflare
-edge keep them, so the pages load them as `/web/<file>?v=<hash of web/>`
-(computed at start-up). Any change under `web/` changes every asset URL. The
-fonts and the images are not versioned: give them a new file name if you ever
-replace them.
+The pages and the stylesheet load `/web/` files as
+`/web/<file>?v=<hash of web/>` (computed at start-up). With that exact query
+they are served `immutable` for a year, and browsers and the Cloudflare edge keep
+them; any change under `web/` changes every asset URL. With no version, or
+another build's, they are `no-store`, so a request that lands on the old binary
+during a deploy cannot leave its copy under the new URL. The link preview card
+(`og.png`) is asked for without a version and is not cached.
 
 The pages themselves are sent `no-store, no-transform`, so a proxy in front has
 to deliver them as the server wrote them. Without it Cloudflare adds its Web

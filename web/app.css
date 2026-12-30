@@ -2,8 +2,8 @@
    Black by default. The header toggle switches to light, which theme.js keeps
    in localStorage and sets as data-theme="light" on <html>. */
 
-@font-face{font-family:"Geist";src:url(/web/fonts/Geist-Variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
-@font-face{font-family:"Geist Mono";src:url(/web/fonts/GeistMono-Variable.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist";src:url(/web/fonts/Geist-Variable.woff2?v={{ASSET_VERSION}}) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/web/fonts/GeistMono-Variable.woff2?v={{ASSET_VERSION}}) format("woff2");font-weight:100 900;font-display:swap}
 
 :root{
   --sans:"Geist",-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"Helvetica Neue",Arial,sans-serif;

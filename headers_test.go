@@ -48,14 +48,19 @@ func TestSecurityHeadersOnEveryResponse(t *testing.T) {
 		{"create page", get("/"), http.StatusOK, "text/html; charset=utf-8", "no-store, no-transform", ""},
 		{"view page", get("/s/live"), http.StatusOK, "text/html; charset=utf-8", "no-store, no-transform", robotsTag},
 		// The raw templates of the two pages are also files under /web/.
-		{"create page template", get("/web/"), http.StatusOK, "text/html; charset=utf-8", "public, max-age=31536000, immutable", robotsTag},
-		{"view page template", get("/web/view.html"), http.StatusOK, "text/html; charset=utf-8", "public, max-age=31536000, immutable", robotsTag},
+		{"create page template", get("/web/"), http.StatusOK, "text/html; charset=utf-8", "no-store", robotsTag},
+		{"view page template", get("/web/view.html"), http.StatusOK, "text/html; charset=utf-8", "no-store", robotsTag},
 		{"stylesheet", get("/web/app.css?v=" + assetVersion()), http.StatusOK, "text/css; charset=utf-8", "public, max-age=31536000, immutable", ""},
 		{"script", get("/web/view.js?v=" + assetVersion()), http.StatusOK, "text/javascript; charset=utf-8", "public, max-age=31536000, immutable", ""},
-		{"vendored font", get("/web/fonts/Geist-Variable.woff2"), http.StatusOK, "font/woff2", "public, max-age=31536000, immutable", ""},
-		{"image", get("/web/icon-32.png"), http.StatusOK, "image/png", "public, max-age=31536000, immutable", ""},
-		{"vector icon", get("/web/icon.svg"), http.StatusOK, "image/svg+xml", "public, max-age=31536000, immutable", ""},
-		{"link preview card", get("/web/og.png"), http.StatusOK, "image/png", "public, max-age=31536000, immutable", ""},
+		{"vendored font", get("/web/fonts/Geist-Variable.woff2?v=" + assetVersion()), http.StatusOK, "font/woff2", "public, max-age=31536000, immutable", ""},
+		{"image", get("/web/icon-32.png?v=" + assetVersion()), http.StatusOK, "image/png", "public, max-age=31536000, immutable", ""},
+		{"vector icon", get("/web/icon.svg?v=" + assetVersion()), http.StatusOK, "image/svg+xml", "public, max-age=31536000, immutable", ""},
+		{"link preview card", get("/web/og.png"), http.StatusOK, "image/png", "no-store", ""},
+		// Only this build's version is cached: anything else is not tied to the URL.
+		{"script without a version", get("/web/view.js"), http.StatusOK, "text/javascript; charset=utf-8", "no-store", ""},
+		{"script of another version", get("/web/view.js?v=0123456789ab"), http.StatusOK, "text/javascript; charset=utf-8", "no-store", ""},
+		{"stylesheet of another version", get("/web/app.css?v=0123456789ab"), http.StatusOK, "text/css; charset=utf-8", "no-store", ""},
+		{"script with more than its version", get("/web/view.js?v=" + assetVersion() + "&x=1"), http.StatusOK, "text/javascript; charset=utf-8", "no-store", ""},
 		// The file server drops Cache-Control on errors: a 404 is not immutable.
 		{"missing asset", get("/web/nope.js"), http.StatusNotFound, "", "", ""},
 		{"api create", createReq(client, ""), http.StatusCreated, "application/json", "no-store", robotsTag},
@@ -261,8 +266,8 @@ func TestPageAssetsAreVersionedAndServed(t *testing.T) {
 		}
 		for _, m := range refs {
 			url := m[1]
-			file, query, _ := strings.Cut(url, "?")
-			if (strings.HasSuffix(file, ".js") || strings.HasSuffix(file, ".css")) && query != "v="+assetVersion() {
+			_, query, _ := strings.Cut(url, "?")
+			if query != "v="+assetVersion() {
 				t.Errorf("%s: %s is not versioned with %s", path, url, assetVersion())
 			}
 			if rec := do(t, h, request{method: http.MethodGet, path: url, remote: "127.0.0.1:1"}); rec.Code != http.StatusOK {
@@ -272,6 +277,34 @@ func TestPageAssetsAreVersionedAndServed(t *testing.T) {
 	}
 	if v := assetVersion(); len(v) != 12 || v != assetVersion() {
 		t.Fatalf("asset version %q", v)
+	}
+}
+
+// The stylesheet asks for its fonts with the version too, and for the same URL
+// the pages preload: with another one the browser would fetch the font twice.
+func TestStylesheetFontsAreVersionedAndServed(t *testing.T) {
+	h := newServer(testConfig(), deadStore(t)).routes()
+	get := func(path string) *httptest.ResponseRecorder {
+		return do(t, h, request{method: http.MethodGet, path: path, remote: "127.0.0.1:1"})
+	}
+	css := get("/web/app.css?v=" + assetVersion())
+	if got := css.Header().Get("Content-Length"); got != strconv.Itoa(css.Body.Len()) {
+		t.Errorf("Content-Length %q for %d bytes", got, css.Body.Len())
+	}
+	refs := regexp.MustCompile(`url\((/web/[^)]+)\)`).FindAllStringSubmatch(css.Body.String(), -1)
+	if len(refs) != 2 {
+		t.Fatalf("%d font references", len(refs))
+	}
+	for _, m := range refs {
+		if !strings.HasSuffix(m[1], ".woff2?v="+assetVersion()) {
+			t.Errorf("%s is not versioned with %s", m[1], assetVersion())
+		}
+		if rec := get(m[1]); rec.Code != http.StatusOK {
+			t.Errorf("%s -> %d", m[1], rec.Code)
+		}
+	}
+	if page := get("/").Body.String(); !strings.Contains(page, `<link rel="preload" href="`+refs[0][1]+`"`) {
+		t.Errorf("the create page does not preload %s", refs[0][1])
 	}
 }
 

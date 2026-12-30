@@ -257,6 +257,18 @@ func TestWrongKeyKeepsTheSecretAndHasItsOwnExitCode(t *testing.T) {
 	}
 }
 
+func TestSendToAFullServer(t *testing.T) {
+	full := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInsufficientStorage)
+		w.Write([]byte(`{"error":"no room","code":"storage_full"}`))
+	}))
+	defer full.Close()
+	code, out, errOut := vtss(t, "x", "--server", full.URL)
+	if code != exitRetry || out != "" || !strings.Contains(errOut, "no room for more secrets") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
 func TestStatusDoesNotOpen(t *testing.T) {
 	f := newFake(t)
 	link := send(t, f, "waiting")
@@ -316,6 +328,34 @@ func TestJSONOutput(t *testing.T) {
 	}
 	if got, err := base64.StdEncoding.DecodeString(raw["secret_base64"]); err != nil || string(got) != binary {
 		t.Fatalf("open --json, binary: %q, %v", got, err)
+	}
+}
+
+func TestOpenOnATerminalEscapesControlCharacters(t *testing.T) {
+	f := newFake(t)
+	secret := "a\tb\n\x1b[31mred\x1b[0m\r\x07\x7f \u009b2J \xff\x9b ñ 🔒"
+	piped := send(t, f, secret)
+	shown := send(t, f, secret)
+	plain := send(t, f, "two\nlines\t€")
+
+	code, out, errOut := vtss(t, "", "open", piped)
+	if code != exitOK || out != secret || errOut != "" {
+		t.Fatalf("to a pipe: exit %d, %q, stderr %q", code, out, errOut)
+	}
+
+	// The tests' stdout is a file named "out": say that it is a terminal.
+	was := isTerminal
+	isTerminal = func(f *os.File) bool { return filepath.Base(f.Name()) == "out" }
+	defer func() { isTerminal = was }()
+
+	code, out, errOut = vtss(t, "", "open", shown)
+	want := "a\tb\n" + `\x1b[31mred\x1b[0m\x0d\x07\x7f \u009b2J \xff\x9b ` + "ñ 🔒\n"
+	if code != exitOK || out != want || !strings.Contains(errOut, "escaped") {
+		t.Fatalf("to a terminal: exit %d, %q, stderr %q", code, out, errOut)
+	}
+	code, out, errOut = vtss(t, "", "open", plain)
+	if code != exitOK || out != "two\nlines\t€\n" || errOut != "" {
+		t.Fatalf("plain text to a terminal: exit %d, %q, stderr %q", code, out, errOut)
 	}
 }
 
