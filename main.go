@@ -11,6 +11,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	cryptorand "crypto/rand"
 	"crypto/sha256"
@@ -144,6 +145,7 @@ func (s *server) routes() http.Handler {
 	mux.HandleFunc("GET /install.sh", handleInstallScript)
 	s.crawlerRoutes(mux)
 	mux.Handle("GET /web/", http.FileServerFS(webFS))
+	mux.HandleFunc("GET /web/app.css", serveStylesheet())
 	return securityHeaders(mux)
 }
 
@@ -434,6 +436,21 @@ func (s *server) servePage(name string) http.HandlerFunc {
 func handleInstallScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	_, _ = w.Write(installScript)
+}
+
+// serveStylesheet serves app.css with the asset version filled in: its font URLs
+// carry ?v= like the ones in the pages, so a preloaded font is the same URL.
+func serveStylesheet() http.HandlerFunc {
+	css, err := webFS.ReadFile("web/app.css")
+	if err != nil {
+		log.Fatalf("missing embedded stylesheet: %v", err)
+	}
+	css = bytes.ReplaceAll(css, []byte(assetVersionPlaceholder), []byte(assetVersion()))
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/css; charset=utf-8")
+		w.Header().Set("Content-Length", strconv.Itoa(len(css)))
+		_, _ = w.Write(css)
+	}
 }
 
 // ---- helpers ----

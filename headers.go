@@ -103,12 +103,15 @@ func securityHeaders(next http.Handler) http.Handler {
 		if !indexable(r.URL.Path) {
 			h.Set("X-Robots-Tag", robotsTag)
 		}
-		// Static assets are cached for a year: their URLs carry ?v=<assetVersion>,
-		// so a build that changes them changes the URL. HTML pages and API
-		// responses must not be cached (zero-knowledge ensures nothing sensitive
-		// is there, but stale UI or error pages are confusing). servePage also
-		// marks the pages no-transform: see pageCacheControl.
-		if strings.HasPrefix(r.URL.Path, "/web/") {
+		// Static assets are cached for a year when their URL carries this build's
+		// ?v=<assetVersion>: a build that changes them changes the URL. With any
+		// other query the content is not tied to the URL (during a deploy, the
+		// previous build may be asked for the next one's version), so it is not
+		// stored. HTML pages and API responses must not be cached (zero-knowledge
+		// ensures nothing sensitive is there, but stale UI or error pages are
+		// confusing). servePage also marks the pages no-transform: see
+		// pageCacheControl.
+		if strings.HasPrefix(r.URL.Path, "/web/") && r.URL.RawQuery == "v="+assetVersion() {
 			h.Set("Cache-Control", "public, max-age=31536000, immutable")
 		} else {
 			h.Set("Cache-Control", "no-store")
@@ -150,10 +153,10 @@ const baseURLPlaceholder = "{{BASE_URL}}"
 const baseURLJSONPlaceholder = "{{BASE_URL_JSON}}"
 
 // assetVersion is a short hash of everything under web/. Browsers and the
-// Cloudflare edge keep /web/ files for a year, so the pages load them as
-// /web/<file>?v=<assetVersion>: any change to web/ gives every asset a new URL
-// instead of a stale copy. Images and fonts are not versioned: a replacement
-// needs a new file name.
+// Cloudflare edge keep /web/ files for a year, so the pages and the stylesheet
+// load them as /web/<file>?v=<assetVersion>: any change to web/ gives every
+// asset a new URL instead of a stale copy. Only og.png goes without it, in the
+// link preview tags, and is not cached.
 var assetVersion = sync.OnceValue(func() string {
 	sum := sha256.New()
 	err := fs.WalkDir(webFS, "web", func(path string, d fs.DirEntry, err error) error {

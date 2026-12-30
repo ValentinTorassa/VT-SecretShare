@@ -313,11 +313,13 @@ the CSP does not apply to it. The view page has none.
 otherwise), so a cross-site form or a `text/plain` "simple" request cannot
 create secrets without a CORS preflight, which the server never grants.
 
-`/web/` files are served `immutable` for a year, and browsers and the Cloudflare
-edge keep them, so the pages load them as `/web/<file>?v=<hash of web/>`
-(computed at start-up). Any change under `web/` changes every asset URL. The
-fonts and the images are not versioned: give them a new file name if you ever
-replace them.
+The pages and the stylesheet load `/web/` files as
+`/web/<file>?v=<hash of web/>` (computed at start-up). With that exact query
+they are served `immutable` for a year, and browsers and the Cloudflare edge keep
+them; any change under `web/` changes every asset URL. With no version, or
+another build's, they are `no-store`, so a request that lands on the old binary
+during a deploy cannot leave its copy under the new URL. The link preview card
+(`og.png`) is asked for without a version and is not cached.
 
 The pages themselves are sent `no-store, no-transform`, so a proxy in front has
 to deliver them as the server wrote them. Without it Cloudflare adds its Web
