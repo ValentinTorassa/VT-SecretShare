@@ -271,7 +271,9 @@ create sees it. Two things follow:
   `TRUSTED_PROXY_CIDRS` (loopback by default, where `cloudflared` connects from).
   From any other peer the header is ignored and the socket address is used, so a
   direct LAN/tailnet connection cannot choose its own bucket. `X-Forwarded-For`
-  is never read. IPv6 clients are grouped per `/64`.
+  is never read. IPv6 clients are grouped per `/64`. Creating is also counted per
+  `/48`, with 10 times the allowance of one client: a single customer can hold a
+  whole `/48`, and some networks share one among many.
 - **No raw IPs at rest.** Counter keys are `ratelimit:{create|read}:` plus an
   HMAC-SHA256 of the client bucket under `RATE_LIMIT_SALT`, and they expire with
   their window (10 minutes by default). Client IPs are never logged. Without

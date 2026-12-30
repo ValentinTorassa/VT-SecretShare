@@ -32,6 +32,10 @@ const (
 	// falls through to the limiter's fail-open/fail-closed policy instead of
 	// holding the request.
 	limiterTimeout = 500 * time.Millisecond
+	// siteAllowance is how many times the per-client create limit a whole IPv6
+	// /48 gets. One customer can be handed that much, but an operator can also
+	// spread it over many, so it is wider than one client's.
+	siteAllowance = 10
 	// unavailableRetryAfter is the Retry-After a fail-closed limiter sends while
 	// it cannot reach Redis.
 	unavailableRetryAfter = 10 * time.Second
@@ -40,12 +44,15 @@ const (
 )
 
 type rateLimiter struct {
-	name     string // "create" or "read": part of the Redis key and of log lines
-	limit    int64  // requests allowed per client per window; <= 0 disables the limiter
-	window   time.Duration
-	failOpen bool // true: let requests through when Redis cannot count them
-	store    *Store
-	salt     []byte
+	name  string // "create" or "read": part of the Redis key and of log lines
+	limit int64  // requests allowed per client per window; <= 0 disables the limiter
+	// siteLimit is the allowance of a whole IPv6 /48, on top of each client's
+	// own; <= 0 leaves the /48 uncounted.
+	siteLimit int64
+	window    time.Duration
+	failOpen  bool // true: let requests through when Redis cannot count them
+	store     *Store
+	salt      []byte
 }
 
 func (l *rateLimiter) enabled() bool { return l != nil && l.limit > 0 }
@@ -53,13 +60,30 @@ func (l *rateLimiter) enabled() bool { return l != nil && l.limit > 0 }
 // allow counts one request from client and reports whether it fits in the
 // current window. When it does not, retryAfter is the time left in the window.
 func (l *rateLimiter) allow(ctx context.Context, client string) (ok bool, retryAfter time.Duration, err error) {
+	return l.count(ctx, client, l.limit)
+}
+
+// allowAddr counts one request from a, and with a siteLimit also against its
+// /48. A request its own client's limit refuses is not counted against the
+// site, so one busy host does not use up its neighbours' allowance.
+func (l *rateLimiter) allowAddr(ctx context.Context, a netip.Addr) (ok bool, retryAfter time.Duration, err error) {
+	ok, retryAfter, err = l.allow(ctx, clientBucket(a))
+	if err != nil || !ok || l.siteLimit <= 0 || !a.Is6() {
+		return ok, retryAfter, err
+	}
+	site, _ := a.Prefix(48)
+	return l.count(ctx, site.String(), l.siteLimit)
+}
+
+// count adds one request to bucket and compares it with limit.
+func (l *rateLimiter) count(ctx context.Context, bucket string, limit int64) (ok bool, retryAfter time.Duration, err error) {
 	ctx, cancel := context.WithTimeout(ctx, limiterTimeout)
 	defer cancel()
-	count, ttl, err := l.store.Hit(ctx, l.name+":"+l.key(client), l.window)
+	count, ttl, err := l.store.Hit(ctx, l.name+":"+l.key(bucket), l.window)
 	if err != nil {
 		return false, 0, err
 	}
-	if count <= l.limit {
+	if count <= limit {
 		return true, 0, nil
 	}
 	if ttl <= 0 {
@@ -83,8 +107,7 @@ func (s *server) rateLimited(l *rateLimiter, next http.HandlerFunc) http.Handler
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		client := clientBucket(clientAddr(r, s.cfg.trustedProxies))
-		ok, retryAfter, err := l.allow(r.Context(), client)
+		ok, retryAfter, err := l.allowAddr(r.Context(), clientAddr(r, s.cfg.trustedProxies))
 		if err != nil {
 			if l.failOpen {
 				log.Printf("rate limit %s: redis unavailable, failing open: %v", l.name, err)
@@ -155,7 +178,8 @@ func inPrefixes(a netip.Addr, prefixes []netip.Prefix) bool {
 
 // clientBucket groups addresses the way a client can cheaply rotate them: one
 // bucket per IPv4 address, one per IPv6 /64 (a single host usually has a whole
-// /64 to itself, so per-address IPv6 limits are trivial to dodge).
+// /64 to itself, so per-address IPv6 limits are trivial to dodge). Creating is
+// also counted per /48: see allowAddr.
 func clientBucket(a netip.Addr) string {
 	if !a.IsValid() {
 		return "unknown"

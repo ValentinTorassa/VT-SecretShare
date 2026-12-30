@@ -124,7 +124,7 @@ func newServer(cfg config, store *Store) *server {
 		// Creating is not a guessing surface, and with Redis down the Save that
 		// follows fails anyway, so a limiter outage should not block anyone:
 		// fail open (with a log line).
-		createLimiter: &rateLimiter{name: "create", limit: int64(cfg.createLimit), window: cfg.createWindow, failOpen: true, store: store, salt: salt},
+		createLimiter: &rateLimiter{name: "create", limit: int64(cfg.createLimit), siteLimit: int64(cfg.createLimit) * siteAllowance, window: cfg.createWindow, failOpen: true, store: store, salt: salt},
 		// Reading is the brute-force surface (reveal, and meta as an existence
 		// oracle). If we cannot count, we refuse rather than go silently
 		// unlimited: fail closed. It costs nothing, since the secret lives in
