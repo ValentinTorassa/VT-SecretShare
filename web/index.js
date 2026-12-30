@@ -49,6 +49,7 @@ $("#compose").addEventListener("submit", async (ev) => {
       });
     } catch (_) { setError("err_network"); return; }
     if (res.status === 413) { setError("err_too_large"); return; }
+    if (res.status === 507) { setError("err_full"); return; }
     if (res.status === 429) { setError("err_rate", { s: res.headers.get("Retry-After") || "60" }); return; }
     if (!res.ok) {
       const e = await res.json().catch(() => ({}));

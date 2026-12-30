@@ -35,8 +35,8 @@ server already deleted it. Recorded against a local instance with a fake secret.
 - **Nothing to steal at rest.** Redis only ever holds ciphertext, with a hard TTL.
   Dump Redis, read the logs, inspect server memory - there is no plaintext and no key.
 
-So the entire server is basically: `SET key v1:<verifier hash>:<ciphertext> NX EX
-<ttl>` on create, and one Lua script (`GET`, compare the verifier hash, `DEL`) on
+So the entire server is basically: `SET key v1:<verifier hash>:<ciphertext> NX PX
+<ttl>` on create, while there is room, and one Lua script (`GET`, compare the verifier hash, `DEL`) on
 read. That's the whole persistence model. Redis is doing the security-relevant
 work (atomic check-and-burn + TTL expiry), which makes it a clean story for a
 video.
@@ -91,7 +91,7 @@ vtss status '<link>'                 # "unopened: expires in 1 day", without ope
 | `2` | wrong usage |
 | `3` | the secret is gone: already opened, expired, or a wrong link |
 | `4` | the key in the link does not match; the secret is intact |
-| `5` | rate limited or store down; nothing was opened, try later |
+| `5` | rate limited, store down or full; nothing was opened or stored, try later |
 
 ### Agents
 
@@ -124,8 +124,8 @@ browser ──POST {verifier}──▶ Go ──Lua: GET, compare, DEL──▶ 
 - `headers.go` - security headers on every response, and the asset version.
 - `crawlers.go` - `robots.txt`, `sitemap.xml` and `llms.txt`. See
   [Search engines](#search-engines).
-- `store.go` - the only thing that talks to Redis (`SetNX`, the check-and-burn
-  script, `TTL`, plus the atomic rate-limit counter script).
+- `store.go` - the only thing that talks to Redis (the save and check-and-burn
+  scripts, `TTL`, plus the atomic rate-limit counter script).
 - `ratelimit.go` - per-client rate limiting and client-IP resolution.
 - `web/` - UI: `index.html` + `index.js` (create), `view.html` + `view.js`
   (reveal), `crypto.js` (WebCrypto), `ui.js` (page state, copy feedback),
@@ -216,7 +216,8 @@ the previous binary for rollback, swap, restart the unit. Keep
 | `DEFAULT_TTL_SECONDS` | `86400` | default lifetime |
 | `MAX_TTL_SECONDS` | `604800` | TTL ceiling |
 | `MAX_CIPHERTEXT_BYTES` | `262144` | max blob size |
-| `RATE_LIMIT_CREATE` | `20` | creates allowed per client per window (`0` disables) |
+| `MAX_STORED_BYTES` | `1073741824` | total for all secrets: while Redis holds more than this, new ones are refused with `507` (`0` disables). See [Storage limit](#storage-limit) |
+| `RATE_LIMIT_CREATE` | `20` | creates allowed per client per window (`0` disables); a whole IPv6 `/48` gets 10 times as many |
 | `RATE_LIMIT_CREATE_WINDOW_SECONDS` | `600` | create window |
 | `RATE_LIMIT_READ` | `30` | reveal + meta requests allowed per client per window (`0` disables) |
 | `RATE_LIMIT_READ_WINDOW_SECONDS` | `600` | read window |
@@ -236,6 +237,21 @@ the previous binary for rollback, swap, restart the unit. Keep
 
 Over a limit the API answers `429` with `Retry-After` (seconds until the window
 resets) and `{"error":"too many requests - try again in N seconds"}`.
+
+With no room left, `POST /api/secret` answers `507` with `"code":"storage_full"`
+and stores nothing. Opening secrets still works.
+
+## Storage limit
+
+`MAX_STORED_BYTES` (1 GiB by default) is compared with what Redis says it holds,
+its `used_memory`, in the same Lua script that stores the secret. There is no
+counter of our own: an expired or opened secret frees its memory, and the next
+create sees it. Two things follow:
+
+- Redis's own footprint (about 1 MB) and the rate-limit counters count too. So
+  does anything else kept in that Redis: give this app its own, or raise the
+  limit to match.
+- A Redis user with a restricted ACL needs permission to run `INFO`.
 
 ## Rate limiting
 

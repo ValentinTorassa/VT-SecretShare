@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
@@ -109,6 +110,29 @@ func TestClientReportsRateLimitAsRetry(t *testing.T) {
 	var retry *secretshare.RetryError
 	if !errors.As(err, &retry) || retry.After <= 0 || retry.After > time.Minute {
 		t.Fatalf("over the limit: %v", err)
+	}
+}
+
+func TestClientReportsAFullServer(t *testing.T) {
+	ts, store := clientServer(t, func(c *config) { c.maxStored = 1 }) // Redis itself takes more
+	_, err := (&secretshare.Client{}).Create(context.Background(), ts.URL, []byte("one"), 0)
+	if !errors.Is(err, secretshare.ErrFull) {
+		t.Fatalf("over the total: %v", err)
+	}
+	res, err := http.Post(ts.URL+"/api/secret", "application/json", strings.NewReader(`{"ciphertext":"b3BhcXVl"}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var body map[string]string
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if res.StatusCode != http.StatusInsufficientStorage || body["code"] != "storage_full" || !strings.Contains(body["error"], "try again later") {
+		t.Fatalf("%d %v", res.StatusCode, body)
+	}
+	if keys, err := store.rdb.Keys(context.Background(), keyPrefix+"*").Result(); err != nil || len(keys) != 0 {
+		t.Fatalf("stored %v, %v", keys, err)
 	}
 }
 

@@ -257,6 +257,18 @@ func TestWrongKeyKeepsTheSecretAndHasItsOwnExitCode(t *testing.T) {
 	}
 }
 
+func TestSendToAFullServer(t *testing.T) {
+	full := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInsufficientStorage)
+		w.Write([]byte(`{"error":"no room","code":"storage_full"}`))
+	}))
+	defer full.Close()
+	code, out, errOut := vtss(t, "x", "--server", full.URL)
+	if code != exitRetry || out != "" || !strings.Contains(errOut, "no room for more secrets") {
+		t.Fatalf("exit %d, stdout %q, stderr %q", code, out, errOut)
+	}
+}
+
 func TestStatusDoesNotOpen(t *testing.T) {
 	f := newFake(t)
 	link := send(t, f, "waiting")

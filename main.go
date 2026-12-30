@@ -49,6 +49,7 @@ type config struct {
 	baseURL       string
 	contentSignal string // CONTENT_SIGNAL, for robots.txt; see parseContentSignal
 	maxCipherLen  int
+	maxStored     int64 // MAX_STORED_BYTES, for all secrets together; see saveScript
 	defaultTTL    time.Duration
 	maxTTL        time.Duration
 
@@ -72,6 +73,7 @@ func loadConfig() config {
 		redisPassword: env("REDIS_PASSWORD", ""),
 		baseURL:       strings.TrimRight(env("BASE_URL", ""), "/"),
 		maxCipherLen:  envInt("MAX_CIPHERTEXT_BYTES", 256*1024), // ~256 KB ciphertext
+		maxStored:     int64(envInt("MAX_STORED_BYTES", 1<<30)), // 1 GiB in Redis
 		defaultTTL:    time.Duration(envInt("DEFAULT_TTL_SECONDS", 24*3600)) * time.Second,
 		maxTTL:        time.Duration(envInt("MAX_TTL_SECONDS", 7*24*3600)) * time.Second,
 
@@ -106,6 +108,7 @@ type server struct {
 }
 
 func newServer(cfg config, store *Store) *server {
+	store.maxBytes = cfg.maxStored
 	salt := []byte(cfg.rateLimitSalt)
 	if len(salt) == 0 {
 		// Without a configured salt, counter keys change on every restart, so
@@ -184,6 +187,9 @@ func main() {
 	}
 	log.Printf("rate limits per client: create %s (fail-open), read %s (fail-closed); trusted proxies %v; key salt: %s",
 		describeLimit(cfg.createLimit, cfg.createWindow), describeLimit(cfg.readLimit, cfg.readWindow), cfg.trustedProxies, saltSource)
+	if cfg.maxStored > 0 {
+		log.Printf("new secrets are refused while redis holds more than %d bytes (MAX_STORED_BYTES)", cfg.maxStored)
+	}
 	log.Fatal(srv.ListenAndServe())
 }
 
@@ -295,6 +301,11 @@ func (s *server) handleCreate(w http.ResponseWriter, r *http.Request) {
 	if err := s.store.Save(r.Context(), id, req.Ciphertext, req.VerifierHash, ttl); err != nil {
 		if errors.Is(err, ErrExists) {
 			writeErr(w, http.StatusConflict, "id collision, retry")
+			return
+		}
+		if errors.Is(err, ErrFull) {
+			log.Printf("create refused: %v", err)
+			writeJSON(w, http.StatusInsufficientStorage, map[string]string{"error": "the server has no room for more secrets right now; nothing was stored, try again later", "code": "storage_full"})
 			return
 		}
 		log.Printf("save error: %v", err)

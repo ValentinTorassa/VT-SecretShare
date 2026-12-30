@@ -50,6 +50,8 @@ var (
 	ErrGone = errors.New("the secret is gone: it was already opened, it expired, or the link is wrong")
 	// ErrWrongKey: the server compared the key and refused; the secret is intact.
 	ErrWrongKey = errors.New("the key in the link does not match; the secret was not opened and is still there")
+	// ErrFull: the server holds as much as it is set to; nothing was stored.
+	ErrFull = errors.New("the server has no room for more secrets right now; nothing was stored, try again later")
 	// ErrTooLarge: the server refused the size.
 	ErrTooLarge = errors.New("the secret is too large (the limit is about 190 KB)")
 	// ErrUndecryptable: the server handed over (and deleted) a ciphertext this
@@ -270,6 +272,8 @@ func apiError(res *http.Response) error {
 		return ErrWrongKey
 	case res.StatusCode == http.StatusRequestEntityTooLarge:
 		return ErrTooLarge
+	case res.StatusCode == http.StatusInsufficientStorage:
+		return ErrFull
 	case res.StatusCode == http.StatusTooManyRequests || res.StatusCode == http.StatusServiceUnavailable:
 		after := 60
 		if n, err := strconv.Atoi(res.Header.Get("Retry-After")); err == nil && n > 0 {

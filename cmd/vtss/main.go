@@ -45,7 +45,7 @@ const (
 	exitUsage    = 2
 	exitGone     = 3 // already opened, expired, or wrong link
 	exitWrongKey = 4 // the link's key does not match; the secret is intact
-	exitRetry    = 5 // rate limited or store down; nothing was opened
+	exitRetry    = 5 // rate limited, store down or full; nothing was opened or stored
 )
 
 const usage = `vtss - share a secret with a link that opens once
@@ -79,7 +79,7 @@ Opening:
 
 Output: the link or the secret is the only thing on stdout.
 Exit codes: 0 ok, 1 error, 2 usage, 3 gone (opened, expired or wrong link),
-4 wrong key (secret intact), 5 try again later (secret intact).
+4 wrong key (secret intact), 5 try again later (nothing opened or stored).
 `
 
 func main() {
@@ -124,7 +124,7 @@ func (a *app) failErr(err error) int {
 		return a.fail(exitGone, "%v", err)
 	case errors.Is(err, secretshare.ErrWrongKey):
 		return a.fail(exitWrongKey, "%v", err)
-	case errors.As(err, &retry):
+	case errors.As(err, &retry), errors.Is(err, secretshare.ErrFull):
 		return a.fail(exitRetry, "%v", err)
 	}
 	return a.fail(exitError, "%v", err)
