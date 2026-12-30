@@ -79,6 +79,9 @@ vtss status '<link>'                 # "unopened: expires in 1 day", without ope
   before the request, so an unwritable path fails while the secret still
   exists, and a link that is already gone leaves an existing file untouched.
   A file that others could read becomes `0600` before the secret is written.
+- **On a terminal, control characters are shown, not obeyed.** Anything but
+  newline and tab comes out escaped (`\x1b`), with a note on stderr. A pipe,
+  `-o` and `--json` get the exact bytes.
 - **Your own instance:** `--server https://secretshare.example.com` or
   `VTSS_SERVER`. `open` and `status` take the server from the link.
 - **`--ttl`** takes `10m`, `1h`, `1d`, `7d` (default `1d`); the server applies

@@ -331,6 +331,34 @@ func TestJSONOutput(t *testing.T) {
 	}
 }
 
+func TestOpenOnATerminalEscapesControlCharacters(t *testing.T) {
+	f := newFake(t)
+	secret := "a\tb\n\x1b[31mred\x1b[0m\r\x07\x7f \u009b2J \xff\x9b ñ 🔒"
+	piped := send(t, f, secret)
+	shown := send(t, f, secret)
+	plain := send(t, f, "two\nlines\t€")
+
+	code, out, errOut := vtss(t, "", "open", piped)
+	if code != exitOK || out != secret || errOut != "" {
+		t.Fatalf("to a pipe: exit %d, %q, stderr %q", code, out, errOut)
+	}
+
+	// The tests' stdout is a file named "out": say that it is a terminal.
+	was := isTerminal
+	isTerminal = func(f *os.File) bool { return filepath.Base(f.Name()) == "out" }
+	defer func() { isTerminal = was }()
+
+	code, out, errOut = vtss(t, "", "open", shown)
+	want := "a\tb\n" + `\x1b[31mred\x1b[0m\x0d\x07\x7f \u009b2J \xff\x9b ` + "ñ 🔒\n"
+	if code != exitOK || out != want || !strings.Contains(errOut, "escaped") {
+		t.Fatalf("to a terminal: exit %d, %q, stderr %q", code, out, errOut)
+	}
+	code, out, errOut = vtss(t, "", "open", plain)
+	if code != exitOK || out != "two\nlines\t€\n" || errOut != "" {
+		t.Fatalf("plain text to a terminal: exit %d, %q, stderr %q", code, out, errOut)
+	}
+}
+
 func TestUsageErrors(t *testing.T) {
 	f := newFake(t)
 	cases := []struct {
